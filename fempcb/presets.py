@@ -16,7 +16,7 @@ def microstrip(w, h, eps_r, t=0.0, tand=0.0, n=1, s=None, mask_t=0.0, mask_eps=3
     span = n * w + (n - 1) * (s or 0.0)
     margin = 12.0 * h + 2.0 * span if margin is None else margin
     width = span + 2.0 * margin
-    height = h + t + margin
+    height = h + t + min(margin, 12.0 * h + 2.0 * span)
     xs = CrossSection(width, height, sigma=sigma)
     xs.add_dielectric(0.0, h, eps_r, tand)
     x0 = margin + w / 2

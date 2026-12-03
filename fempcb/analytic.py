@@ -46,3 +46,11 @@ def coupled_stripline_exact(w, s, b, eps_r):
 def skin_resistance(f, sigma):
     """Surface resistance Rs = sqrt(pi f mu0 / sigma) in ohm/square."""
     return np.sqrt(np.pi * f * MU0 / sigma)
+
+
+def ipc2221_rise(current, width, thickness, internal=False):
+    """Temperature rise (K) of a trace from the IPC-2221 chart fit
+    I = k dT^0.44 A^0.725 with A in square mils."""
+    area = width * thickness / (25.4e-6) ** 2
+    k = 0.024 if internal else 0.048
+    return (current / (k * area**0.725)) ** (1.0 / 0.44)

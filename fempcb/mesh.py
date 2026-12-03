@@ -136,3 +136,16 @@ def tensor_mesh(x, y, active=None):
         nodes = nodes[used]
         tris = remap[tris]
     return TriMesh(nodes, tris), tri_cell
+
+
+def submesh(mesh, keep):
+    """Mesh made of the triangles selected by the boolean mask ``keep``.
+
+    Returns ``(mesh, node_index)`` where ``node_index`` gives, for each node
+    of the new mesh, its index in the original one.
+    """
+    tris = mesh.tris[np.asarray(keep, dtype=bool)]
+    used = np.unique(tris)
+    remap = -np.ones(mesh.n_nodes, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    return TriMesh(mesh.nodes[used], remap[tris]), used

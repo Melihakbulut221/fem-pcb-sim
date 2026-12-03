@@ -36,6 +36,7 @@ class _Conductor(_Rect):
 class _Dielectric(_Rect):
     eps_r: float = 1.0
     tand: float = 0.0
+    k_th: float = 0.3
 
 
 class CrossSection:
@@ -68,12 +69,14 @@ class CrossSection:
         self.conductors: list[_Conductor] = []
 
     # ------------------------------------------------------------------ build
-    def add_dielectric(self, y0, y1, eps_r, tand=0.0, x0=None, x1=None):
+    def add_dielectric(self, y0, y1, eps_r, tand=0.0, x0=None, x1=None, k_th=0.3):
         """Add a dielectric rectangle (full width by default).  Later
-        rectangles override earlier ones where they overlap."""
+        rectangles override earlier ones where they overlap.  ``k_th`` is
+        the thermal conductivity in W/(m K), used by :meth:`thermal`; set it
+        to 0 for an air region."""
         x0 = 0.0 if x0 is None else x0
         x1 = self.width if x1 is None else x1
-        self.dielectrics.append(_Dielectric(x0, x1, y0, y1, eps_r, tand))
+        self.dielectrics.append(_Dielectric(x0, x1, y0, y1, eps_r, tand, k_th))
         return self
 
     def add_trace(self, name, x_center, y_bottom, w, t=0.0):
@@ -219,6 +222,11 @@ class CrossSection:
         return TLine(names=[c.name for c in sig], C=cap, C0=cap0, L=ind,
                      g_over_w=g_over_w, r_geom=r_geom, r_dc=r_dc, sigma=self.sigma,
                      mesh=mesh, potential=U, eps_tri=eps, xsection=self)
+
+    def thermal(self, **kw):
+        """Trace self-heating model; see :func:`fempcb.xthermal.solve_line_thermal`."""
+        from .xthermal import solve_line_thermal
+        return solve_line_thermal(self, **kw)
 
     @staticmethod
     def _surface_loss(mesh, cid, U0, cap0, tol):
