@@ -7,3 +7,5 @@ build/
 dist/
 *.s2p
 *.s4p
+.devlog.md
+.devnotes_formats.md

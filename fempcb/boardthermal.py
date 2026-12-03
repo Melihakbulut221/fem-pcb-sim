@@ -1,0 +1,416 @@
+"""Layered steady-state thermal model of a real multilayer board.
+
+Each copper layer is a conducting sheet on the raster grid whose in-plane
+conductance follows the local copper coverage (a "copper map").  The
+dielectric between two layers is a through-thickness conductance per cell,
+raised where via barrels cross it.  Components inject heat under their
+footprint, optionally through a two-resistor (junction-board, junction-case)
+model.  Both faces convect and radiate; edges and mounting holes can be tied
+to a chassis temperature.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+import scipy.sparse as sp
+
+from . import fem
+from .layout.raster import Grid, raster_layer, raster_outline
+from .mesh import tensor_mesh
+
+SIGMA_SB = 5.670374419e-8
+
+
+def natural_convection_h(delta_t=30.0, length=0.1):
+    """Rule-of-thumb film coefficient of a vertical plate in still air,
+    h = 1.42 (dT / L)^0.25 in W/m2/K (simplified laminar correlation)."""
+    return 1.42 * (max(delta_t, 1.0) / length) ** 0.25
+
+
+def forced_convection_h(velocity, length=0.1):
+    """Laminar flat-plate average film coefficient for air at speed
+    ``velocity`` (m/s) along a plate of ``length`` (m)."""
+    nu, k_air, pr = 1.6e-5, 0.027, 0.71
+    re = velocity * length / nu
+    return 0.664 * re**0.5 * pr ** (1.0 / 3.0) * k_air / length
+
+
+@dataclass
+class ComponentTemp:
+    ref: str
+    power: float
+    board: float            # mean board temperature under the part, C
+    case: float
+    junction: float
+    limit: float = None
+
+    @property
+    def ok(self):
+        return self.limit is None or self.junction <= self.limit
+
+
+@dataclass
+class ThermalMapResult:
+    grid: Grid = field(repr=False)
+    layers: list
+    temperature: dict = field(repr=False)     # layer -> (nx+1, ny+1), NaN off-board
+    components: list
+    power_in: float
+    power_convected: float
+    power_radiated: float
+    power_to_sinks: float
+    t_amb: float
+    iterations: int = 1
+    warnings: list = field(default_factory=list)
+
+    @property
+    def t_max(self):
+        return max(float(np.nanmax(t)) for t in self.temperature.values())
+
+    @property
+    def t_min(self):
+        return min(float(np.nanmin(t)) for t in self.temperature.values())
+
+    @property
+    def hottest(self):
+        return max(self.components, key=lambda c: c.junction) if self.components else None
+
+    def summary(self):
+        out = [f"board {self.t_min:.1f} .. {self.t_max:.1f} C (ambient {self.t_amb:.1f} C), "
+               f"pitch {self.grid.pitch * 1e3:.2f} mm, {len(self.layers)} layers",
+               f"  heat in {self.power_in:.3f} W = convection {self.power_convected:.3f} W"
+               f" + radiation {self.power_radiated:.3f} W + chassis {self.power_to_sinks:.3f} W"]
+        for c in sorted(self.components, key=lambda q: -q.junction)[:12]:
+            flag = "" if c.ok else f"  OVER LIMIT {c.limit:.0f} C"
+            out.append(f"  {c.ref:<8} {c.power:6.2f} W  board {c.board:6.1f} C  case {c.case:6.1f} C"
+                       f"  junction {c.junction:6.1f} C{flag}")
+        out += [f"  warning: {w}" for w in self.warnings]
+        return "\n".join(out)
+
+
+class ThermalAnalysis:
+    """Board temperature from a :class:`fempcb.layout.Layout`.
+
+    Parameters
+    ----------
+    pitch : float, optional
+        Raster pitch (default: about 40 000 cells over the board).
+    h_top, h_bot : float
+        Convection coefficients of the two faces in W/m2/K.
+    emissivity : float
+        Surface emissivity for radiation to ambient (0 disables).
+    k_dielectric, k_copper : float
+        Thermal conductivities in W/m/K.
+    """
+
+    def __init__(self, layout, pitch=None, h_top=10.0, h_bot=10.0, t_amb=25.0,
+                 emissivity=0.0, k_dielectric=0.3, k_copper=390.0, plating=25e-6):
+        self.layout = layout
+        if pitch is None:
+            x0, y0, x1, y1 = layout.bbox
+            pitch = max(0.2e-3, np.ceil(np.sqrt((x1 - x0) * (y1 - y0) / 40_000) / 0.05e-3) * 0.05e-3)
+        self.pitch = float(pitch)
+        self.h_top, self.h_bot = float(h_top), float(h_bot)
+        self.t_amb = float(t_amb)
+        self.emissivity = float(emissivity)
+        self.k_d, self.k_cu = float(k_dielectric), float(k_copper)
+        self.plating = plating
+        self.parts = {}
+        self.edges = []
+        self.mounts = []
+        self.joule = []
+        self._model = None
+
+    # ---------------------------------------------------------------- setup
+    def set_power(self, ref, power, theta_jb=None, theta_jc=None, limit=None):
+        """Dissipation of a component.  With ``theta_jb`` (and optionally
+        ``theta_jc``) in K/W the junction is a separate node; otherwise the
+        heat goes straight into the board under the footprint."""
+        if ref not in self.layout.components:
+            raise KeyError(f"no component {ref!r}")
+        self.parts[ref] = (float(power), theta_jb, theta_jc, limit)
+        return self
+
+    def add_edge_sink(self, side, temperature, r_per_length=0.0):
+        """Tie a board edge (``"left"``, ``"right"``, ``"top"``, ``"bottom"``)
+        to a chassis at ``temperature`` through a wedge-lock style contact of
+        ``r_per_length`` K*m/W (0 = perfect contact)."""
+        if side not in ("left", "right", "top", "bottom"):
+            raise ValueError(f"bad edge {side!r}")
+        self.edges.append((side, float(temperature), float(r_per_length)))
+        return self
+
+    def add_mount(self, x, y, temperature, resistance=1.0, radius=3e-3):
+        """A screw or standoff at (x, y) to a chassis at ``temperature``
+        through ``resistance`` K/W."""
+        self.mounts.append((float(x), float(y), float(temperature), float(resistance), float(radius)))
+        return self
+
+    def add_joule(self, dc_result):
+        """Add the copper loss map of a :class:`fempcb.pdn.DCNetResult`."""
+        self.joule.append(dc_result)
+        return self
+
+    def clear_joule(self):
+        self.joule = []
+        return self
+
+    # ---------------------------------------------------------------- model
+    def _build(self):
+        if self._model is not None:
+            return self._model
+        lay = self.layout
+        grid = Grid.for_layout(lay, self.pitch)
+        board = raster_outline(lay, grid)
+        if not board.any():
+            raise ValueError("board outline is empty at this pitch")
+        mesh, tri_cell = tensor_mesh(grid.xn, grid.yn, board)
+        ci, cj = tri_cell[:, 0], tri_cell[:, 1]
+        used = np.zeros((grid.nx + 1, grid.ny + 1), dtype=bool)
+        used[:-1, :-1] |= board
+        used[1:, :-1] |= board
+        used[:-1, 1:] |= board
+        used[1:, 1:] |= board
+        ids = -np.ones(used.shape, dtype=np.int64)
+        ids[used] = np.arange(used.sum())
+
+        copper = lay.copper_layers
+        stack = [l for l in lay.stackup if l.kind != "mask"]
+        idx = [k for k, l in enumerate(stack) if l.kind == "copper"]
+        gaps = []            # dielectric thickness between consecutive copper layers
+        for a, b in zip(idx[:-1], idx[1:]):
+            gaps.append(sum(l.thickness for l in stack[a + 1:b]) or 1e-6)
+        fills = {name: raster_layer(lay, name, grid) for name in copper}
+
+        # via barrel copper area per cell, for each dielectric gap
+        a_cell = grid.pitch**2
+        barrel = [np.zeros((grid.nx, grid.ny)) for _ in gaps]
+        holes = [(v.x, v.y, v.drill, lay.layers_between(*v.layers)) for v in lay.vias]
+        holes += [(p.x, p.y, p.drill, p.layers) for p in lay.pads if p.drill > 0 and len(p.layers) > 1]
+        for x, y, drill, span in holes:
+            if not (grid.x0 <= x <= grid.extent[1] and grid.y0 <= y <= grid.extent[3]):
+                continue
+            i, j = grid.cell(x, y)
+            area = np.pi * max(drill - self.plating, self.plating) * self.plating
+            ks = sorted(copper.index(l) for l in span)
+            for g in range(ks[0], ks[-1]):
+                barrel[g][i, j] += area
+
+        blocks, couple = [], []
+        for k, name in enumerate(copper):
+            t_cu = lay.layer(name).thickness
+            f = fills[name][ci, cj]
+            t_d = 0.5 * (gaps[k - 1] if k > 0 else 0.0) + 0.5 * (gaps[k] if k < len(gaps) else 0.0)
+            g = self.k_cu * t_cu * f + self.k_d * (t_cu * (1.0 - f) + t_d)
+            blocks.append(fem.stiffness(mesh, g))
+        for g, gap in enumerate(gaps):
+            frac = np.minimum(barrel[g] / a_cell, 0.5)[ci, cj]
+            kz = self.k_d * (1.0 - frac) + self.k_cu * frac
+            couple.append(fem.load(mesh, kz / gap))        # W/K per node
+        self._model = (grid, board, mesh, tri_cell, ids, copper, fills, blocks, couple)
+        return self._model
+
+    def _footprint_weights(self, mesh, grid, bbox):
+        cx, cy = mesh.centroid[:, 0], mesh.centroid[:, 1]
+        x0, y0, x1, y1 = bbox
+        inside = (cx > x0) & (cx < x1) & (cy > y0) & (cy < y1)
+        if not inside.any():
+            d = (cx - 0.5 * (x0 + x1)) ** 2 + (cy - 0.5 * (y0 + y1)) ** 2
+            inside = d <= d.min() * 1.0001
+        w = fem.load(mesh, inside.astype(float))
+        return w / w.sum(), inside
+
+    # ---------------------------------------------------------------- solve
+    def solve(self, max_iter=20, tol=0.01):
+        """Solve the temperature field (iterating when radiation is on)."""
+        lay = self.layout
+        grid, board, mesh, tri_cell, ids, copper, fills, blocks, couple = self._build()
+        m, nl = mesh.n_nodes, len(copper)
+        top, bot = 0, (nl - 1) * m
+        warnings = []
+
+        parts = []
+        h_top = np.full(mesh.n_tris, self.h_top)
+        h_bot = np.full(mesh.n_tris, self.h_bot)
+        for ref, (power, tjb, tjc, limit) in self.parts.items():
+            comp = lay.components[ref]
+            if comp.bbox is None:
+                raise ValueError(f"component {ref} has no footprint outline")
+            w, inside = self._footprint_weights(mesh, grid, comp.bbox)
+            off = top if comp.side == "top" else bot
+            area = (comp.bbox[2] - comp.bbox[0]) * (comp.bbox[3] - comp.bbox[1])
+            if tjb is not None:                      # the case convects instead of the board under it
+                (h_top if comp.side == "top" else h_bot)[inside] = 0.0
+            parts.append((ref, power, tjb, tjc, limit, w, off, area, comp.side))
+
+        n_extra = sum(1 for p in parts if p[2] is not None)
+        n = nl * m + n_extra
+        rows, cols, vals = [], [], []
+        diag = np.zeros(n)
+        rhs = np.zeros(n)
+
+        def link(a, b, g):
+            rows.extend([a, b, a, b])
+            cols.extend([a, b, b, a])
+            vals.extend([g, g, -g, -g])
+
+        for g, d in enumerate(couple):               # layer-to-layer conduction
+            a = np.arange(m) + g * m
+            link(a, a + m, d)
+
+        # Joule heat from DC results, resampled to this grid
+        p_joule = 0.0
+        for res in self.joule:
+            for name, pd in res.power_density.items():
+                k = copper.index(name)
+                gi, gj = np.nonzero(pd > 0)
+                watts = pd[gi, gj] * res.grid.pitch**2
+                xs = res.grid.x0 + (gi + 0.5) * res.grid.pitch
+                ys = res.grid.y0 + (gj + 0.5) * res.grid.pitch
+                ii = np.clip(np.round((xs - grid.x0) / grid.pitch).astype(int), 0, grid.nx)
+                jj = np.clip(np.round((ys - grid.y0) / grid.pitch).astype(int), 0, grid.ny)
+                node = ids[ii, jj]
+                ok = node >= 0
+                np.add.at(rhs, node[ok] + k * m, watts[ok])
+                p_joule += float(watts[ok].sum())
+
+        # chassis contacts
+        sink_g = np.zeros(n)
+        sink_t = np.zeros(n)
+        xs, ys = mesh.nodes[:, 0], mesh.nodes[:, 1]
+        bx0, bx1, by0, by1 = xs.min(), xs.max(), ys.min(), ys.max()
+        for side, temp, r_len in self.edges:
+            sel = {"left": xs <= bx0 + 1e-9, "right": xs >= bx1 - 1e-9,
+                   "bottom": ys <= by0 + 1e-9, "top": ys >= by1 - 1e-9}[side]
+            nodes = np.flatnonzero(sel)
+            g_node = grid.pitch / max(r_len, 1e-6 * grid.pitch) / nl
+            for k in range(nl):
+                sink_g[nodes + k * m] += g_node
+                sink_t[nodes + k * m] = temp
+        for x, y, temp, res, radius in self.mounts:
+            nodes = np.flatnonzero((xs - x) ** 2 + (ys - y) ** 2 <= max(radius, grid.pitch) ** 2)
+            if len(nodes) == 0:
+                warnings.append(f"mount at ({x * 1e3:.1f}, {y * 1e3:.1f}) mm is off the board")
+                continue
+            for k in range(nl):
+                sink_g[nodes + k * m] += 1.0 / res / (len(nodes) * nl)
+                sink_t[nodes + k * m] = temp
+
+        # components
+        extra = nl * m
+        part_nodes = []
+        for ref, power, tjb, tjc, limit, w, off, area, side in parts:
+            if tjb is None:
+                rhs[off:off + m] += power * w
+                part_nodes.append(None)
+                continue
+            jn = extra
+            extra += 1
+            nz = np.flatnonzero(w)
+            link(np.full(len(nz), jn), nz + off, w[nz] / tjb)
+            rhs[jn] += power
+            if tjc is not None:
+                h_face = self.h_top if side == "top" else self.h_bot
+                theta_ca = 1.0 / max(h_face * area, 1e-12)
+                g_amb = 1.0 / (tjc + theta_ca)
+                diag[jn] += g_amb
+                rhs[jn] += g_amb * self.t_amb
+            part_nodes.append(jn)
+
+        K = sp.block_diag(blocks + ([sp.csr_matrix((n_extra, n_extra))] if n_extra else []), format="csr")
+        conv_top = fem.load(mesh, h_top)
+        conv_bot = fem.load(mesh, h_bot)
+        area_node = fem.load(mesh, 1.0)
+
+        temp = np.full(n, self.t_amb)
+        h_rad = np.zeros(2 * m)
+        iterations = 0
+        for iterations in range(1, max_iter + 1):
+            d = diag.copy()
+            r = rhs.copy()
+            film = np.zeros(n)
+            film[top:top + m] += conv_top + h_rad[:m] * area_node
+            film[bot:bot + m] += conv_bot + h_rad[m:] * area_node
+            d += film + sink_g
+            r += film * self.t_amb + sink_g * sink_t
+            A = (K + sp.coo_matrix((np.concatenate([np.atleast_1d(v) for v in vals]) if vals else [],
+                                    (np.concatenate([np.atleast_1d(v) for v in rows]) if rows else [],
+                                     np.concatenate([np.atleast_1d(v) for v in cols]) if cols else [])),
+                                   shape=(n, n)).tocsr() + sp.diags(d)).tocsr()
+            new = fem.solve(A, r)
+            change = float(np.abs(new - temp).max())
+            temp = new
+            if self.emissivity <= 0:
+                break
+            ta = self.t_amb + 273.15
+            surf = np.concatenate([temp[top:top + m], temp[bot:bot + m]]) + 273.15
+            h_rad = self.emissivity * SIGMA_SB * (surf**2 + ta**2) * (surf + ta)
+            if iterations > 1 and change < tol:
+                break
+
+        res_t = {}
+        for k, name in enumerate(copper):
+            tt = np.full(ids.shape, np.nan)
+            tt[ids >= 0] = temp[k * m:(k + 1) * m][ids[ids >= 0]]
+            res_t[name] = tt
+        comps = []
+        for (ref, power, tjb, tjc, limit, w, off, area, side), jn in zip(parts, part_nodes):
+            t_board = float(w @ temp[off:off + m])
+            if jn is None:
+                comps.append(ComponentTemp(ref, power, t_board, t_board, t_board, limit))
+            else:
+                tj = float(temp[jn])
+                if tjc is not None:
+                    h_face = self.h_top if side == "top" else self.h_bot
+                    theta_ca = 1.0 / max(h_face * area, 1e-12)
+                    t_case = tj - (tj - self.t_amb) * tjc / (tjc + theta_ca)
+                else:
+                    t_case = tj
+                comps.append(ComponentTemp(ref, power, t_board, t_case, tj, limit))
+
+        p_conv = float(conv_top @ (temp[top:top + m] - self.t_amb) + conv_bot @ (temp[bot:bot + m] - self.t_amb))
+        p_conv += float(np.sum(diag * (temp - self.t_amb)))        # through component cases
+        p_rad = float(np.sum(h_rad[:m] * area_node * (temp[top:top + m] - self.t_amb))
+                      + np.sum(h_rad[m:] * area_node * (temp[bot:bot + m] - self.t_amb)))
+        p_sink = float(np.sum(sink_g * (temp - sink_t)))
+        p_in = sum(p[1] for p in parts) + p_joule
+        return ThermalMapResult(grid=grid, layers=copper, temperature=res_t, components=comps,
+                                power_in=p_in, power_convected=p_conv, power_radiated=p_rad,
+                                power_to_sinks=p_sink, t_amb=self.t_amb, iterations=iterations,
+                                warnings=warnings)
+
+    def layer_scale(self, result, dc_grid, alpha=0.00393, t_ref=20.0):
+        """Conductivity multipliers 1 / (1 + alpha (T - t_ref)) on a DC grid."""
+        out = {}
+        g = result.grid
+        xi = np.clip(np.round((dc_grid.xc - g.x0) / g.pitch).astype(int), 0, g.nx)
+        yj = np.clip(np.round((dc_grid.yc - g.y0) / g.pitch).astype(int), 0, g.ny)
+        for name, tt in result.temperature.items():
+            t = tt[np.ix_(xi, yj)]
+            t = np.where(np.isnan(t), self.t_amb, t)
+            out[name] = 1.0 / (1.0 + alpha * (t - t_ref))
+        return out
+
+
+def solve_board_electrothermal(dc_analyses, thermal, tol=0.05, max_iter=25):
+    """Iterate DC drop and temperature until they agree.
+
+    ``dc_analyses`` is a list of :class:`fempcb.pdn.DCAnalysis` on the same
+    layout as ``thermal``.  Returns ``(dc_results, thermal_result, iterations)``.
+    """
+    scale = [None] * len(dc_analyses)
+    last = None
+    for it in range(1, max_iter + 1):
+        results = [a.solve(sigma_scale=s) for a, s in zip(dc_analyses, scale)]
+        thermal.clear_joule()
+        for r in results:
+            thermal.add_joule(r)
+        rt = thermal.solve()
+        scale = [thermal.layer_scale(rt, r.grid, a.alpha) for a, r in zip(dc_analyses, results)]
+        if last is not None and abs(rt.t_max - last) < tol:
+            return results, rt, it
+        if rt.t_max > 1000.0:
+            break
+        last = rt.t_max
+    raise RuntimeError("electro-thermal iteration did not converge (thermal runaway?)")
