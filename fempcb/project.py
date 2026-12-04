@@ -90,6 +90,7 @@ class ProjectResult:
     timing: list = field(default_factory=list, repr=False)   # GroupResult
     clearance: object = field(default=None, repr=False)      # ClearanceResult
     return_vias: object = field(default=None, repr=False)    # ReturnViaResult
+    cooling: float = None                                    # air speed (m/s) that would meet the thermal limits
     checks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     timings: dict = field(default_factory=dict)
@@ -234,6 +235,61 @@ def load_project(path):
     return proj
 
 
+def apply_stackup(layout, spec):
+    """Replace or adjust the stackup of a layout from the project.
+
+    A list is a whole stackup from top to bottom: ``{"copper_um": 35}`` for
+    each copper layer of the board in turn (they keep their names) and
+    ``{"dielectric_um": 110, "eps_r": 4.1, "tand": 0.018}`` between them.
+    A dict adjusts what the file gave: ``copper_um`` (one number, or a map by
+    layer name), ``eps_r``, ``tand`` for every dielectric, and
+    ``board_thickness_mm``, which scales the dielectrics to that total.
+    """
+    from .layout import StackLayer
+    names = layout.copper_layers
+    if isinstance(spec, list):
+        cu = [q for q in spec if "copper_um" in q]
+        if len(cu) != len(names):
+            raise ValueError(f"the stackup of the project has {len(cu)} copper layers, the board has {len(names)}")
+        out, k = [], 0
+        for q in spec:
+            if "copper_um" in q:
+                out.append(StackLayer(names[k], "copper", float(q["copper_um"]) * 1e-6))
+                k += 1
+            elif "dielectric_um" in q:
+                if not out or k == len(names):
+                    raise ValueError("a dielectric of the project's stackup is not between two copper layers")
+                out.append(StackLayer(q.get("name", f"dielectric {k}"), "dielectric", float(q["dielectric_um"]) * 1e-6,
+                                      float(q.get("eps_r", 4.3)), float(q.get("tand", 0.02)), q.get("material", "")))
+            else:
+                raise ValueError("a stackup entry needs copper_um or dielectric_um")
+        for a, b in zip(out[:-1], out[1:]):
+            if a.kind == b.kind == "copper":
+                raise ValueError(f"no dielectric between {a.name} and {b.name} in the project's stackup")
+        layout.stackup = out
+        return
+    cu = spec.get("copper_um")
+    for l in layout.stackup:
+        if l.kind == "copper" and cu is not None:
+            v = cu.get(l.name) if isinstance(cu, dict) else cu
+            if v is not None:
+                l.thickness = float(v) * 1e-6
+        elif l.kind == "dielectric":
+            if spec.get("eps_r") is not None:
+                l.eps_r = float(spec["eps_r"])
+            if spec.get("tand") is not None:
+                l.tand = float(spec["tand"])
+    if spec.get("board_thickness_mm") is not None:
+        diel = [l for l in layout.stackup if l.kind == "dielectric"]
+        rest = sum(l.thickness for l in layout.stackup if l.kind == "copper")
+        want = float(spec["board_thickness_mm"]) * MM - rest
+        have = sum(l.thickness for l in diel)
+        if want <= 0 or have <= 0:
+            raise ValueError("board_thickness_mm is thinner than the copper of the board")
+        for l in diel:
+            l.thickness *= want / have
+
+
 def _limits(proj, local=None):
     lim = dict(DEFAULT_LIMITS)
     lim.update(proj.get("limits") or {})
@@ -324,6 +380,9 @@ def run_project(proj, layout=None, progress=None):
     res = ProjectResult(proj.get("name") or layout.name or os.path.basename(board_file),
                         board_file, layout, proj)
     res.warnings += list(layout.warnings)
+    if proj.get("stackup"):
+        apply_stackup(layout, proj["stackup"])
+        res.warnings = [w for w in res.warnings if "no stackup" not in w and "permittivity" not in w]
     res.timings["read"] = time.time() - t0
     pitch = proj.get("pitch_mm")
     pitch = pitch * MM if pitch else None
@@ -449,6 +508,34 @@ def run_project(proj, layout=None, progress=None):
                    f"{c.power:g} W, board under it {c.board:.1f} C")
             if c.ref in layout.components:
                 _place(res.checks, layout.components[c.ref].x, layout.components[c.ref].y)
+        hot_checks = [c for c in res.checks if c.group == "thermal" and c.status == "fail"]
+        if hot_checks and tp.get("suggest", True):
+            # how much air over the board would bring every temperature under its limit
+            say("looking for the air speed that would cool it")
+            x0, y0, x1, y1 = layout.bbox
+            keep = (th.h_top, th.h_bot)
+            speeds = [v for v in (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0)
+                      if forced_convection_h(v, max(x1 - x0, 1e-3)) > max(keep)]
+
+            def cool(v):
+                th.h_top = th.h_bot = forced_convection_h(v, max(x1 - x0, 1e-3))
+                q = th.solve()
+                return ((lim["board_temp_c"] is None or q.t_max <= lim["board_temp_c"])
+                        and all(c.limit is None or c.junction <= c.limit for c in q.components)), q
+            found, lo, hi = None, 0, len(speeds) - 1
+            if speeds and cool(speeds[-1])[0]:
+                while lo < hi:
+                    mid = (lo + hi) // 2
+                    if cool(speeds[mid])[0]:
+                        hi = mid
+                    else:
+                        lo = mid + 1
+                found = speeds[lo]
+            th.h_top, th.h_bot = keep
+            res.cooling = found
+            hot_checks[0].detail += (f"; about {found:g} m/s of air over the board would meet every thermal limit"
+                                     if found else "; air up to 8 m/s over the bare board would not be enough: "
+                                     "it needs a heat sink, a path to the chassis or more copper")
         res.warnings += list(rt.warnings)
         if tp.get("transient_s"):
             say("solving the warm-up")
@@ -842,6 +929,11 @@ def starter_project(board_path, layout=None):
         "thermal": {"ambient_c": 25.0, "h_top": 10.0, "h_bot": 10.0, "emissivity": 0.9,
                     "components": [{"ref": r, "power_w": 0.25} for r in powered]},
     }
+    if any("no stackup" in w for w in layout.warnings):
+        # the file gave none: put the guess in the project, where it can be corrected
+        proj["stackup"] = [{"copper_um": round(l.thickness * 1e6, 1)} if l.kind == "copper" else
+                           {"dielectric_um": round(l.thickness * 1e6, 1), "eps_r": l.eps_r, "tand": l.tand}
+                           for l in layout.stackup if l.kind in ("copper", "dielectric")]
     if pairs:
         proj["impedance"] = {"targets": [{"nets": pairs[:8], "zdiff": 100.0, "tolerance_percent": 10.0}]}
         proj["crosstalk"] = {"nets": pairs[:8], "rise_time_ps": 200.0, "max_percent": 5.0}

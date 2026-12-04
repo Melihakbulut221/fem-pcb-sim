@@ -9,6 +9,7 @@ temperatures degrees Celsius, everything else SI.
   "name": "motor driver rev C",
   "board": "driver.kicad_pcb",
   "pitch_mm": 0.2,
+  "stackup": [ ... ],
   "limits": { "drop_percent": 3.0, "current_density_a_mm2": 15.0, "via_current_a": 1.0,
               "board_temp_c": 100.0, "junction_temp_c": 125.0 },
   "rails": [ ... ],
@@ -24,6 +25,34 @@ temperatures degrees Celsius, everything else SI.
 ```
 
 Only `board` is required. A section that is left out is not run.
+
+## `stackup`
+
+Files that carry no stackup (a Gerber set without a job file, some ODB++ and
+IPC-2581 exports) are read with an evenly spaced FR-4 guess, and the report
+says so. Put the real one in the project. A list is a whole stackup from top
+to bottom, the copper layers in the order of the board:
+
+```json
+"stackup": [ { "copper_um": 35 },
+             { "dielectric_um": 110, "eps_r": 4.1, "tand": 0.018 },
+             { "copper_um": 35 },
+             { "dielectric_um": 1200, "eps_r": 4.5, "tand": 0.018 },
+             { "copper_um": 35 },
+             { "dielectric_um": 110, "eps_r": 4.1, "tand": 0.018 },
+             { "copper_um": 35 } ]
+```
+
+An object adjusts what the file gave instead:
+`{ "copper_um": 70, "eps_r": 3.7, "tand": 0.005, "board_thickness_mm": 1.0 }`
+(`copper_um` may also be a map by layer name; `board_thickness_mm` scales the
+dielectrics to that total).
+
+## Changing a value for one run
+
+`fempcb run project.json --set thermal.ambient_c=70 --set rails.0.sinks.0.current=3`
+runs the project with those values changed and leaves the file alone: the
+same board at another corner, or a what-if, without a second project file.
 
 ## Naming pads
 
@@ -93,7 +122,10 @@ a neck, their current densities add.
   time until the limit is crossed).
 
 Checks: hottest point of the board (`board_temp_c`) and each junction
-(`limit_c`, or `junction_temp_c`).
+(`limit_c`, or `junction_temp_c`). When one of them fails, the board is solved
+again with air blown over it and the report names the lowest air speed (0.5
+to 8 m/s) at which every thermal limit is met, or says that air alone is not
+enough (`"suggest": false` turns this off).
 
 ## `impedance`
 

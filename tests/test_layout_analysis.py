@@ -1191,3 +1191,54 @@ def test_return_vias_at_layer_changes():
     assert len(res.to_dict()["return_vias"]) == 3 and "Return path at signal vias" in html_report(res)
     lay.vias.pop()                                                             # no ground via left at all
     assert return_vias(lay, ["A"]).vias[0].distance is None
+
+
+def test_project_stackup_override_and_set(tmp_path, capsys):
+    from fempcb.project import apply_stackup
+    demo = os.path.join(os.path.dirname(__file__), "..", "examples", "demo")
+    lay = read_layout(os.path.join(demo, "demo_board.hyp"))
+    z0 = ImpedanceScan(lay, nets="CLK").run().nets["CLK"].z_mean
+    apply_stackup(lay, {"eps_r": 3.0, "copper_um": {"F.Cu": 18}, "board_thickness_mm": 1.0})
+    assert lay.thickness == pytest.approx(1.0e-3) and lay.layer("F.Cu").thickness == pytest.approx(18e-6)
+    assert all(l.eps_r == 3.0 for l in lay.stackup if l.kind == "dielectric")
+    full = [{"copper_um": 35}, {"dielectric_um": 200, "eps_r": 4.1}, {"copper_um": 35},
+            {"dielectric_um": 1000, "eps_r": 4.5}, {"copper_um": 35}, {"dielectric_um": 200, "eps_r": 4.1},
+            {"copper_um": 35}]
+    apply_stackup(lay, full)
+    assert lay.copper_layers == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"] and lay.thickness == pytest.approx(1.54e-3)
+    assert ImpedanceScan(lay, nets="CLK").run().nets["CLK"].z_mean > 1.2 * z0      # twice the height above the plane
+    with pytest.raises(ValueError, match="copper layers"):
+        apply_stackup(lay, full[:5])
+    # through a project, with a value changed from the command line
+    with open(os.path.join(demo, "demo.fempcb.json")) as fh:
+        proj = json.load(fh)
+    proj = {"board": os.path.join(os.path.abspath(demo), "demo_board.hyp"), "stackup": full,
+            "impedance": {"targets": [{"nets": "CLK", "z0": 50.0, "tolerance_percent": 10}]}}
+    pj = tmp_path / "p.json"
+    pj.write_text(json.dumps(proj))
+    assert main(["run", str(pj), "--no-report"]) == 1                             # 200 um prepreg: far off 50 ohm
+    assert "CLK, target 50 ohm" in capsys.readouterr().out
+    assert main(["run", str(pj), "--no-report", "--set", "stackup.1.dielectric_um=110",
+                 "--set", "impedance.targets.0.tolerance_percent=15"]) in (0, 1)
+    out = capsys.readouterr().out
+    assert "limit 15 % off" in out
+
+
+def test_air_speed_that_would_cool_a_hot_board():
+    demo = os.path.join(os.path.dirname(__file__), "..", "examples", "demo")
+    with open(os.path.join(demo, "demo.fempcb.json")) as fh:
+        proj = json.load(fh)
+    proj = {"board": os.path.join(os.path.abspath(demo), "demo_board.hyp"), "limits": proj["limits"],
+            "thermal": dict(proj["thermal"], transient_s=None)}
+    for c in proj["thermal"]["components"]:
+        c["power_w"] *= 1.6                                   # too hot in still air
+    r = run_project(proj)
+    bad = [c for c in r.checks if c.group == "thermal" and c.status == "fail"]
+    assert bad and r.cooling in (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0) and "m/s of air" in bad[0].detail
+    again = run_project(dict(proj, thermal=dict(proj["thermal"], airflow_m_s=r.cooling, suggest=False)))
+    assert not [c for c in again.checks if c.group == "thermal" and c.status == "fail"]
+    if r.cooling > 0.5:                                       # and the step below it is not enough
+        slower = [0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0]
+        less = run_project(dict(proj, thermal=dict(proj["thermal"], suggest=False,
+                                                   airflow_m_s=slower[slower.index(r.cooling) - 1])))
+        assert [c for c in less.checks if c.group == "thermal" and c.status == "fail"]

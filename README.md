@@ -151,7 +151,8 @@ The exit code is 0 when every check passes and 1 otherwise, so the same line
 works as a CI gate on the board file. `fempcb run my_board.kicad_pcb --open`
 does both steps at once on the guessed values, to see what a report of the
 board looks like before any number is filled in. The project format is described in
-[docs/project-file.md](docs/project-file.md).
+[docs/project-file.md](docs/project-file.md); a workflow that gates a board in GitHub Actions is in
+[docs/ci.md](docs/ci.md).
 
 **One question at a time:**
 
@@ -258,7 +259,7 @@ position.
 
 ## Validation
 
-`pytest` runs 98 tests. Those with a closed-form reference:
+`pytest` runs 100 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|

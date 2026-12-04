@@ -12,13 +12,19 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.8.0-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.8.0-py3-none-any.whl matplotlib` |
+| `fempcb-0.9.0-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.9.0-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
 
-**New in 0.8**
+**New in 0.9**
+
+- A hot board gets a way out: when a thermal check fails, the report names the air speed that would meet every thermal limit, or says that air alone is not enough
+- `stackup` in the project file replaces or adjusts the stackup of the board file, for formats that carry none; the starter project of such a file lists the guess so it can be corrected
+- `fempcb run project.json --set thermal.ambient_c=70` changes a value for one run (corners, what-ifs); `docs/ci.md` shows a GitHub Actions gate
+
+**In 0.8**
 
 - Clearance: the smallest spacing between nets at different voltages on every layer, against IPC-2221B table 6-1 or a spacing of your own (`clearance` in the project file, `fempcb clearance`)
 - Return vias: where a signal changes layer and its reference plane with it, the distance to the nearest via that joins the two planes is checked; changes onto a plane of another net are listed (`return_vias`, `fempcb retvia`)

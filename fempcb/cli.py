@@ -72,6 +72,9 @@ def _layout_parsers(sub):
     p.add_argument("--junit", help="JUnit XML to write (for CI)")
     p.add_argument("--no-report", action="store_true", help="skip the HTML report")
     p.add_argument("--open", action="store_true", help="open the report in the browser")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="change a value of the project for this run, e.g. thermal.ambient_c=70 or "
+                        "rails.0.sinks.1.current=2.5 (repeatable)")
     p = sub.add_parser("dcdrop", help="DC drop of one net of a board")
     p.add_argument("board")
     p.add_argument("--net", required=True)
@@ -225,7 +228,33 @@ def _cmd_run(a):
             print("running it as it is: the result shows what the report looks like, not whether the board "
                   "is good", file=sys.stderr)
         a.project = project
-    res = run_project(a.project, progress=lambda m: print(f"... {m}", file=sys.stderr))
+    project = a.project
+    if a.set:
+        from .project import load_project
+        project = load_project(a.project)
+        for item in a.set:
+            key, eq, raw = item.partition("=")
+            if not eq:
+                raise ValueError(f"--set wants KEY=VALUE, got {item!r}")
+            try:
+                value = json.loads(raw)
+            except ValueError:
+                value = raw
+            node = project
+            path = [int(k) if k.lstrip("-").isdigit() else k for k in key.split(".")]
+            for k, nxt in zip(path[:-1], path[1:]):
+                try:
+                    node = node[k]
+                except (KeyError, IndexError, TypeError):
+                    if not isinstance(node, dict):
+                        raise ValueError(f"--set {key}: nothing at {k!r}") from None
+                    node[k] = [] if isinstance(nxt, int) else {}
+                    node = node[k]
+            try:
+                node[path[-1]] = value
+            except (IndexError, TypeError):
+                raise ValueError(f"--set {key}: nothing at {path[-1]!r}") from None
+    res = run_project(project, progress=lambda m: print(f"... {m}", file=sys.stderr))
     print(res.summary())
     html_path = None if a.no_report else (a.report or os.path.splitext(a.project)[0] + ".html")
     for f in write_reports(res, html_path, a.json, a.junit):
