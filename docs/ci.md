@@ -58,6 +58,6 @@ the values that moved.
 ## With pip instead of the program
 
 ```bash
-pip install https://github.com/Melihakbulut221/fem-pcb-sim/releases/latest/download/fempcb-0.10.0-py3-none-any.whl matplotlib
+pip install https://github.com/Melihakbulut221/fem-pcb-sim/releases/latest/download/fempcb-0.10.1-py3-none-any.whl matplotlib
 fempcb run hardware/board.fempcb.json
 ```

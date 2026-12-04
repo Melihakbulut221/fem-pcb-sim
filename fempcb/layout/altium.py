@@ -201,12 +201,14 @@ class _Builder:
         self.plane_net = {}
         self.outline_pts = None
         self.poured = False
+        self.on_plane = 0
+        self.odd_pads = 0
 
     # ---- board record: outline + stack
     def board(self, p):
         if "LAYER1NAME" in p and not self.layer_name:
             n, guard, order = 1, 0, []
-            while n and guard < 100:
+            while n and n not in order and guard < 100:
                 order.append(n)
                 try:
                     n = int(p.get(f"LAYER{n}NEXT", "0") or 0)
@@ -229,8 +231,12 @@ class _Builder:
                         f"dielectric {k + 1}", "dielectric",
                         _len(p.get(f"LAYER{n}DIELHEIGHT"), 0.32e-3) or 0.32e-3, er, 0.02,
                         p.get(f"LAYER{n}DIELMATERIAL", "")))
-                if 39 <= n <= 54 and p.get(f"PLANE{n - 38}NETNAME"):
-                    self.plane_net[n] = p[f"PLANE{n - 38}NETNAME"]
+                pn = p.get(f"PLANE{n - 38}NETNAME", "") if 39 <= n <= 54 else ""
+                if pn.startswith("("):                    # "(Multiple Nets)", "(No Net)"
+                    self.lay.warnings.append(f"plane layer {name} is {pn.strip('()').lower()}: its copper "
+                                             "was not imported, export IPC-2581 or ODB++ for split planes")
+                elif pn:
+                    self.plane_net[n] = pn
         pts = self._vertices(p)
         if pts is not None and self.outline_pts is None:
             self.outline_pts = pts
@@ -241,18 +247,18 @@ class _Builder:
         while f"VX{n}" in p:
             x, y = _len(p[f"VX{n}"]), _len(p.get(f"VY{n}"))
             kind = p.get(f"KIND{n}", "0")
-            if kind not in ("0", "") and f"CX{n}" in p and pts:
+            pts.append((x, y))
+            if kind not in ("0", "") and f"CX{n}" in p:   # the arc leaves this vertex for the next one
                 cx, cy, r = _len(p[f"CX{n}"]), _len(p.get(f"CY{n}")), _len(p.get(f"R{n}"))
                 try:
                     sa, ea = float(p.get(f"SA{n}", 0)), float(p.get(f"EA{n}", 0))
                 except ValueError:
                     sa = ea = 0.0
                 arc = arc_center_points(cx, cy, r, sa, ea)
-                if np.hypot(arc[0][0] - pts[-1][0], arc[0][1] - pts[-1][1]) > \
-                        np.hypot(arc[-1][0] - pts[-1][0], arc[-1][1] - pts[-1][1]):
+                arc = [tuple(a) for a in arc]
+                if np.hypot(arc[0][0] - x, arc[0][1] - y) > np.hypot(arc[-1][0] - x, arc[-1][1] - y):
                     arc = arc[::-1]
-                pts.extend(arc)
-            pts.append((x, y))
+                pts.extend(arc[1:-1])
             n += 1
         return np.array(pts) if len(pts) >= 3 else None
 
@@ -260,6 +266,9 @@ class _Builder:
         """Copper layer names of a layer id ([] if it is not copper)."""
         if lid == 74:
             return list(self.layer_name.values())
+        if 39 <= lid <= 54:                               # drawn on a plane layer: removes copper
+            self.on_plane += 1
+            return []
         nm = self.layer_name.get(lid)
         return [nm] if nm else []
 
@@ -301,7 +310,7 @@ class _Builder:
 
     def via(self, net, x, y, dia, hole, l0, l1):
         a, b = self.layer_name.get(l0), self.layer_name.get(l1)
-        names = self.lay.copper_layers
+        names = self.lay.copper_layers or list(self.layer_name.values()) or ["Top Layer", "Bottom Layer"]
         self.lay.vias.append(Via(self.net(net), x, y, dia, hole, (a or names[0], b or names[-1])))
 
     def pad(self, name, lid, net, comp, x, y, w, h, shape, hole, rot):
@@ -320,6 +329,12 @@ class _Builder:
 
     def finish(self):
         lay = self.lay
+        if self.on_plane:
+            lay.warnings.append(f"{self.on_plane} primitive(s) drawn on plane layers (split lines, "
+                                "pull-backs) were left out: planes are imported solid")
+        if self.odd_pads:
+            lay.warnings.append(f"{self.odd_pads} pad(s) have another size or shape on inner or bottom "
+                                "layers; the top one is used on every layer")
         if not lay.stackup:
             used = sorted({1, 32} | {l for l in self.layer_name})
             lay.default_stackup([self.layer_name.get(l, f"Layer{l}") for l in used])
@@ -364,9 +379,11 @@ def _read_binary(data, name):
 
     for typ, (d,) in _subrecords(stream("Tracks6")):
         if typ == 4 and len(d) >= 33 and not keepout(d):
+            b.poured |= u16(d, 5) != 0xFFFF               # hatched pours are tracks and arcs
             b.track(d[0], u16(d, 3), i32(d, 13), i32(d, 17), i32(d, 21), i32(d, 25), i32(d, 29))
     for typ, (d,) in _subrecords(stream("Arcs6")):
         if typ == 1 and len(d) >= 45 and not keepout(d):
+            b.poured |= u16(d, 5) != 0xFFFF
             b.arc(d[0], u16(d, 3), i32(d, 13), i32(d, 17), i32(d, 21), f64(d, 25), f64(d, 33), i32(d, 41))
     for typ, (d,) in _subrecords(stream("Fills6")):
         if typ == 6 and len(d) >= 37 and not keepout(d):
@@ -380,8 +397,11 @@ def _read_binary(data, name):
         nm = subs[0][1:1 + subs[0][0]].decode("latin-1") if subs[0] else ""
         d = subs[4]
         comp = u16(d, 7)
+        if d[0] == 74 and (d[13 + 8:13 + 16] != d[13 + 24:13 + 32] or d[49] != d[51]):
+            b.odd_pads += 1
         b.pad(nm, d[0], u16(d, 3), comp if comp != 0xFFFF else -1, i32(d, 13), i32(d, 17),
               i32(d, 21), i32(d, 25), d[49], i32(d, 45), f64(d, 52))
+    bad_regions = 0
     for typ, (d,) in _subrecords(stream("Regions6")):
         if typ != 11 or len(d) < 26:
             continue
@@ -389,8 +409,14 @@ def _read_binary(data, name):
         plen = struct.unpack_from("<I", d, 18)[0]
         props = _props(d[22:22 + plen])
         pos = 22 + plen
+        if pos + 4 > len(d):
+            bad_regions += 1
+            continue
         n = struct.unpack_from("<I", d, pos)[0]
         pos += 4
+        if pos + 16 * n > len(d):
+            bad_regions += 1
+            continue
         pts = np.frombuffer(d, dtype="<f8", count=2 * n, offset=pos).reshape(-1, 2) * UNIT
         pos += 16 * n
         holes = []
@@ -399,6 +425,8 @@ def _read_binary(data, name):
                 break
             m = struct.unpack_from("<I", d, pos)[0]
             pos += 4
+            if pos + 16 * m > len(d):
+                break
             holes.append(np.frombuffer(d, dtype="<f8", count=2 * m, offset=pos).reshape(-1, 2) * UNIT)
             pos += 16 * m
         if _true(props.get("ISBOARDCUTOUT", "F")):
@@ -411,6 +439,8 @@ def _read_binary(data, name):
         b.region(d[0], u16(d, 3), pts.copy(), [h.copy() for h in holes if len(h) >= 3])
 
     lay = b.finish()
+    if bad_regions:
+        lay.warnings.append(f"{bad_regions} region record(s) are cut short and were skipped")
     cutouts = [o for o in lay.outline[1:]] if b.outline_pts is not None else []
     if b.outline_pts is not None:
         lay.outline = [b.outline_pts] + cutouts
@@ -458,6 +488,8 @@ def _read_ascii(text, name):
         kind = p.get("RECORD", "").upper()
         lid = _layer_id(p.get("LAYER"))
         net = idx(p, "NET")
+        if _true(p.get("KEEPOUT", "F")):
+            continue
         if kind == "TRACK":
             b.track(lid, net, _len(p.get("X1")), _len(p.get("Y1")), _len(p.get("X2")), _len(p.get("Y2")),
                     _len(p.get("WIDTH")))
@@ -493,7 +525,10 @@ def read_altium(path):
         data = fh.read()
     name = os.path.splitext(os.path.basename(path))[0]
     if data[:8] == _MAGIC:
-        lay = _read_binary(data, name)
+        try:
+            lay = _read_binary(data, name)
+        except (struct.error, IndexError) as e:
+            raise ValueError(f"{path} is cut short or damaged ({e})") from None
     elif b"RECORD=" in data[:4096].upper():
         lay = _read_ascii(data.decode("latin-1"), name)
     else:

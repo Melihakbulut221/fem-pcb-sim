@@ -61,8 +61,8 @@ def _poly_points(poly, u):
 class _Xf:
     """Placement transform: mirror, rotate, then translate."""
 
-    def __init__(self, x=0.0, y=0.0, rot=0.0, mirror=False):
-        self.x, self.y, self.rot, self.mirror = x, y, rot, mirror
+    def __init__(self, x=0.0, y=0.0, rot=0.0, mirror=False, scale=1.0):
+        self.x, self.y, self.rot, self.mirror, self.scale = x, y, rot, mirror, scale
 
     @classmethod
     def of(cls, e, u):
@@ -74,10 +74,11 @@ class _Xf:
         if xf is not None:
             x += _f(xf, "xOffset") * u
             y += _f(xf, "yOffset") * u
-        return cls(x, y, rot, mir)
+        sc = _f(xf, "scale", 1.0) if xf is not None else 1.0
+        return cls(x, y, rot, mir, sc if sc > 0 else 1.0)
 
     def pts(self, p):
-        p = np.asarray(p, dtype=float).reshape(-1, 2)
+        p = np.asarray(p, dtype=float).reshape(-1, 2) * self.scale
         px = -p[:, 0] if self.mirror else p[:, 0]
         rx, ry = rotate(px, p[:, 1], self.rot)
         return np.column_stack([rx + self.x, ry + self.y])
@@ -98,7 +99,7 @@ def read_ipc2581(path):
     u = _UNITS.get((header.get("units") if header is not None else "MILLIMETER").upper(), 1e-3)
 
     # dictionaries: id -> (element, unit factor)
-    prims, line_w = {}, {}
+    prims, line_w, fills, skipped = {}, {}, {}, {}
     content = root.find("Content")
     for d in content if content is not None else []:
         du = _UNITS.get(d.get("units", "MILLIMETER").upper(), 1e-3)
@@ -107,6 +108,10 @@ def read_ipc2581(path):
                 ld = e.find("LineDesc")
                 if ld is not None:
                     line_w[e.get("id")] = _f(ld, "lineWidth") * du
+        elif d.tag == "DictionaryFillDesc":
+            for e in d.findall("EntryFillDesc"):
+                if e.find("FillDesc") is not None:
+                    fills[e.get("id")] = e.find("FillDesc")
         elif d.tag in ("DictionaryStandard", "DictionaryUser"):
             for e in d:
                 if len(e):
@@ -130,12 +135,17 @@ def read_ipc2581(path):
         sp = l.find("Span")
         if sp is not None:
             spans[l.get("name")] = (sp.get("fromLayer"), sp.get("toLayer"))
-    seq = []
+    seq, ngrp = [], 0
     for st in cad.findall("Stackup"):
-        for grp in st.findall("StackupGroup"):
+        groups = st.findall("StackupGroup")
+        own = [len({sl.get("sequence") for sl in g.findall("StackupLayer")}) for g in groups]
+        every = {sl.get("sequence") for g in groups for sl in g.findall("StackupLayer")}
+        per_group = len(every) < sum(own)             # each group numbers its layers from the start again
+        for grp in groups:
+            ngrp += 1
             for sl in grp.findall("StackupLayer"):
                 ref = sl.find("SpecRef")
-                seq.append((_f(sl, "sequence", len(seq)), sl.get("layerOrGroupRef"),
+                seq.append(((ngrp if per_group else 0, _f(sl, "sequence", len(seq))), sl.get("layerOrGroupRef"),
                             _f(sl, "thickness") * u, ref.get("id") if ref is not None else None))
     seq.sort(key=lambda t: t[0])
     for _, name, th, ref in seq:
@@ -151,14 +161,28 @@ def read_ipc2581(path):
             lay.stackup.append(StackLayer(name, "mask", th, info.get("DIELECTRIC_CONSTANT", 3.3), 0.02))
     copper = [n for n, (fn, _) in func.items() if fn in _COPPER]
     if [l.name for l in lay.stackup if l.kind == "copper"] != copper or not lay.stackup:
-        if lay.copper_layers and set(lay.copper_layers) == set(copper):
+        if lay.copper_layers and set(lay.copper_layers) <= set(copper):
+            left = [n for n in copper if n not in lay.copper_layers]
+            if left:
+                lay.warnings.append("conductor layers outside the stackup were left out: " + ", ".join(left))
             copper = lay.copper_layers
         else:
+            lay.stackup = []
             lay.default_stackup(copper)
     if not copper:
         raise ValueError("file has no conductor layers")
 
-    step = cad.find("Step")
+    steps = cad.findall("Step")
+    if not steps:
+        raise ValueError("file has no Step (no board data)")
+    step = max(steps, key=lambda s: (sum(1 for _ in s.iter("Set")), (s.get("type") or "").upper() == "BOARD"))
+    if len(steps) > 1:
+        lay.warnings.append(f"{len(steps)} steps in the file, read {step.get('name')}")
+    negative = {l.get("name") for l in cad.findall("Layer") if (l.get("polarity") or "").upper() == "NEGATIVE"}
+    pin_net = {}
+    for ln in root.iter("LogicalNet"):
+        for pr in ln.findall("PinRef"):
+            pin_net[(pr.get("componentRef"), pr.get("pin"))] = ln.get("name", "")
     prof = step.find("Profile")
     if prof is not None:
         for poly in prof.findall("Polygon"):
@@ -188,10 +212,17 @@ def read_ipc2581(path):
     via_pad = {}         # rounded (x, y) -> diameter
     holes = []           # (net, x, y, diameter, plating, drill layer)
 
-    def width_of(e, default=0.0):
+    def hollow(e):
+        fd = e.find("FillDesc")
+        if fd is None:
+            ref = e.find("FillDescRef")
+            fd = fills.get(ref.get("id")) if ref is not None else None
+        return fd is not None and (fd.get("fillProperty") or "").upper() == "HOLLOW"
+
+    def width_of(e, eu=None, default=0.0):
         ld = e.find("LineDesc")
         if ld is not None:
-            return _f(ld, "lineWidth") * u
+            return _f(ld, "lineWidth") * (u if eu is None else eu)
         ref = e.find("LineDescRef")
         if ref is not None:
             return line_w.get(ref.get("id"), default)
@@ -210,7 +241,7 @@ def read_ipc2581(path):
         elif tag == "Line":
             p = xf.pts([(_f(e, "startX") * eu, _f(e, "startY") * eu),
                         (_f(e, "endX") * eu, _f(e, "endY") * eu)])
-            w = width_of(e)
+            w = width_of(e, eu)
             if w > 0:
                 lay.tracks.append(Track(layer, net, p[0, 0], p[0, 1], p[1, 0], p[1, 1], w))
         elif tag == "Arc":
@@ -219,15 +250,19 @@ def read_ipc2581(path):
                                                 "centerX": e.get("centerX"), "centerY": e.get("centerY"),
                                                 "clockwise": e.get("clockwise", "false")})
             p = xf.pts([start] + _curve(start, fake, eu))
-            w = width_of(e)
+            w = width_of(e, eu)
             for a, b in zip(p[:-1], p[1:]):
-                lay.tracks.append(Track(layer, net, a[0], a[1], b[0], b[1], w))
+                if w > 0:
+                    lay.tracks.append(Track(layer, net, a[0], a[1], b[0], b[1], w))
         elif tag == "Polyline":
             p = xf.pts(_poly_points(e, eu))
-            w = width_of(e)
+            w = width_of(e, eu)
             if w > 0:
                 for a, b in zip(p[:-1], p[1:]):
                     lay.tracks.append(Track(layer, net, a[0], a[1], b[0], b[1], w))
+        elif tag in ("Contour", "Polygon") and (hollow(e) or (e.find("Polygon") is not None
+                                                               and hollow(e.find("Polygon")))):
+            skipped["hollow"] = skipped.get("hollow", 0) + 1
         elif tag == "Contour":
             poly = e.find("Polygon")
             if poly is not None:
@@ -244,56 +279,105 @@ def read_ipc2581(path):
             shape, w, h = _std_shape(e, eu)
             lay.pads.append(Pad(net, [layer], xf.x, xf.y, shape, w, h, xf.rot))
 
+    _PRIMS = ("Circle", "RectCenter", "RectRound", "RectCham", "Oval", "Donut", "Octagon", "Hexagon",
+              "Diamond", "Ellipse", "Butterfly", "Thermal", "Contour", "UserSpecial")
+
+    def add_pad(pad, layer, net, usage):
+        xf = _Xf.of(pad, u)
+        ref = pad.find("StandardPrimitiveRef")
+        if ref is None:
+            ref = pad.find("UserPrimitiveRef")
+        prim = prims.get(ref.get("id")) if ref is not None else None
+        if prim is None:                                    # the shape written in place
+            prim = next(((c, u) for c in pad if c.tag in _PRIMS), None)
+        shape, w, h, pts = "circle", 0.3e-3, 0.3e-3, None
+        if prim is not None:
+            pe, pu = prim
+            if pe.tag == "UserSpecial" and len(pe) == 1:
+                pe = pe[0]
+            if pe.tag == "Contour" and pe.find("Polygon") is not None:
+                pts = xf.pts(_poly_points(pe.find("Polygon"), pu))
+                shape = "polygon"
+                w = h = float(min(np.ptp(pts[:, 0]), np.ptp(pts[:, 1])))
+            elif pe.tag in ("UserSpecial", "Polyline", "Polygon"):   # drawn pieces: their bounding box
+                box = []
+                for c in (pe if pe.tag == "UserSpecial" else [pe]):
+                    if c.tag == "Contour" and c.find("Polygon") is not None:
+                        box.append(_poly_points(c.find("Polygon"), pu))
+                    elif c.tag in ("Polyline", "Polygon"):
+                        box.append(_poly_points(c, pu))
+                    elif c.tag in _PRIMS:
+                        _, cw, ch = _std_shape(c, pu)
+                        cx, cy = _Xf.of(c, pu).x, _Xf.of(c, pu).y
+                        box.append(np.array([[cx - cw / 2, cy - ch / 2], [cx + cw / 2, cy + ch / 2]]))
+                box = [b for b in box if len(b)]
+                if box:
+                    allp = np.vstack(box)
+                    (x0, y0), (x1, y1) = allp.min(0), allp.max(0)
+                    pts = xf.pts([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+                    shape = "polygon"
+                    w = h = float(min(x1 - x0, y1 - y0)) * xf.scale
+                else:
+                    skipped["pad shape"] = skipped.get("pad shape", 0) + 1
+            else:
+                shape, w, h = _std_shape(pe, pu)
+                w, h = w * xf.scale, h * xf.scale
+        else:
+            skipped["pad shape"] = skipped.get("pad shape", 0) + 1
+        pin = pad.find("PinRef")
+        if pin is not None:
+            key = (pin.get("componentRef"), pin.get("pin"))
+            net = net or pin_net.get(key, "")
+            for q in pin_pads.get(key, []):                 # the same pad on another layer
+                if q.net == net and abs(q.x - xf.x) < 1e-6 and abs(q.y - xf.y) < 1e-6:
+                    if layer not in q.layers:
+                        q.layers.append(layer)
+                    return
+            p = Pad(net, [layer], xf.x, xf.y, shape, w, h, xf.rot, 0.0, key[0], key[1], pts)
+            pin_pads.setdefault(key, []).append(p)
+            lay.pads.append(p)
+            if key[0] in lay.components:
+                lay.components[key[0]].pads.append(p)
+        elif usage == "VIA":
+            via_pad[(round(xf.x, 7), round(xf.y, 7))] = (max(w, h), net)
+        else:
+            lay.pads.append(Pad(net, [layer], xf.x, xf.y, shape, w, h, xf.rot, points=pts))
+
+    def net_name(net):
+        net = net or ""
+        return "" if net.upper().replace(" ", "").replace("_", "") in ("NONET", "NONE", "N/C") else net
+
+    for ps in step.findall("PadStack"):                     # pad stacks placed in the step itself
+        net = net_name(ps.get("net"))
+        for lp in ps.findall("LayerPad"):
+            if lp.get("layerRef") in copper:
+                add_pad(lp, lp.get("layerRef"), net, "")
+        for lh in ps.findall("LayerHole"):
+            holes.append((net, _f(lh, "x") * u, _f(lh, "y") * u, _f(lh, "diameter") * u,
+                          lh.get("platingStatus", "PLATED"), lh.get("layerRef")))
+
     for lf in step.findall("LayerFeature"):
         layer = lf.get("layerRef")
         fn = func.get(layer, ("", ""))[0]
         if fn == "DRILL" or layer in spans:
             for st in lf.findall("Set"):
                 for hole in st.iter("Hole"):
-                    holes.append((st.get("net", ""), _f(hole, "x") * u, _f(hole, "y") * u,
+                    holes.append((net_name(st.get("net")), _f(hole, "x") * u, _f(hole, "y") * u,
                                   _f(hole, "diameter") * u, hole.get("platingStatus", "PLATED"), layer))
             continue
         if layer not in copper:
             continue
+        if layer in negative:
+            lay.warnings.append(f"layer {layer} is drawn negative and was not read")
+            continue
         for st in lf.findall("Set"):
-            net = st.get("net", "") or ""
-            if net.upper() in ("NO_NET", "NONE", "N/C"):
-                net = ""
+            if (st.get("polarity") or "").upper() == "NEGATIVE":
+                skipped["negative"] = skipped.get("negative", 0) + 1
+                continue
+            net = net_name(st.get("net"))
             usage = st.get("padUsage", "")
             for pad in st.findall("Pad"):
-                xf = _Xf.of(pad, u)
-                ref = pad.find("StandardPrimitiveRef")
-                if ref is None:
-                    ref = pad.find("UserPrimitiveRef")
-                prim = prims.get(ref.get("id")) if ref is not None else None
-                shape, w, h, pts = "circle", 0.3e-3, 0.3e-3, None
-                if prim is not None:
-                    pe, pu = prim
-                    if pe.tag == "UserSpecial" and len(pe):
-                        pe = pe[0]
-                    if pe.tag == "Contour" and pe.find("Polygon") is not None:
-                        pts = xf.pts(_poly_points(pe.find("Polygon"), pu))
-                        shape = "polygon"
-                        w = h = float(min(np.ptp(pts[:, 0]), np.ptp(pts[:, 1])))
-                    else:
-                        shape, w, h = _std_shape(pe, pu)
-                pin = pad.find("PinRef")
-                if pin is not None:
-                    key = (pin.get("componentRef"), pin.get("pin"))
-                    if key in pin_pads and pin_pads[key].net == net:
-                        if layer not in pin_pads[key].layers:
-                            pin_pads[key].layers.append(layer)
-                        continue
-                    p = Pad(net, [layer], xf.x, xf.y, shape, w, h, xf.rot, 0.0, key[0], key[1], pts)
-                    pin_pads[key] = p
-                    lay.pads.append(p)
-                    if key[0] in lay.components:
-                        lay.components[key[0]].pads.append(p)
-                else:
-                    if usage == "VIA":
-                        via_pad[(round(xf.x, 7), round(xf.y, 7))] = max(w, h)
-                    else:
-                        lay.pads.append(Pad(net, [layer], xf.x, xf.y, shape, w, h, xf.rot, points=pts))
+                add_pad(pad, layer, net, usage)
             for feats in st.findall("Features"):
                 xf = _Xf.of(feats, u)
                 for e in feats:
@@ -311,15 +395,21 @@ def read_ipc2581(path):
         span = spans.get(dlayer, (copper[0], copper[-1]))
         span = tuple(s if s in copper else copper[0 if k == 0 else -1] for k, s in enumerate(span))
         pad = by_xy.get((round(x, 6), round(y, 6)))
-        if pad is not None and plating.upper() != "VIA":
+        if pad is not None and plating.upper() != "VIA" and \
+                (len(pad.layers) > 1 or span[0] == span[1] or len(copper) == 1):
             pad.drill = dia
             for l in lay.layers_between(*span):
                 if l not in pad.layers:
                     pad.layers.append(l)
             continue
-        size = via_pad.get((round(x, 7), round(y, 7)), dia + 0.3e-3)
-        lay.vias.append(Via(net if net.upper() != "NO_NET" else "", x, y, size, dia, span))
+        size, vnet = via_pad.get((round(x, 7), round(y, 7)), (dia + 0.3e-3, ""))
+        lay.vias.append(Via(net or vnet or (pad.net if pad is not None else ""), x, y, size, dia, span))
 
+    for what, text in (("negative", "set(s) drawn negative (clearances) were left out"),
+                       ("hollow", "unfilled outline(s) were left out"),
+                       ("pad shape", "pad(s) have a shape that was not understood; 0.3 mm circles stand in")):
+        if skipped.get(what):
+            lay.warnings.append(f"{skipped[what]} {text}")
     for comp in lay.components.values():
         if comp.bbox is None and comp.pads:
             xs = [p.x for p in comp.pads]

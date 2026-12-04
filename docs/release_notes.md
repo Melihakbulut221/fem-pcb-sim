@@ -12,13 +12,22 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.10.0-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.0-py3-none-any.whl matplotlib` |
+| `fempcb-0.10.1-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.1-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
 
-**New in 0.10**
+**New in 0.10.1**
+
+Readers checked against what other layout tools write (by review with hand-made files; still no sample from those tools):
+
+- IPC-2581: every pad of a pin that has several, negative sets and layers left out instead of read as copper, pad stacks placed in the step, pad shapes written in place or made of several pieces, nets from `LogicalNet`, `No Net`, stackup groups that number their own layers, a board step behind a panel step, `Xform` scale, dictionary units for line widths, unfilled outlines
+- ODB++: user symbols take their size from the symbol's own drawing, text after the net list keeps no net, pins without feature references are found by their place, oblong pads drawn as a stroke, a board step beside a panel step, zip files with backslash paths
+- Altium: arcs in the board outline, split lines on plane layers are no longer conductors, split planes are named in a warning instead of imported solid on a made-up net, damaged region records are skipped, hatched pours no longer raise the repour warning
+- Clearance: pairs of nets that touch are named as such
+
+**In 0.10**
 
 - Plane impedance uses the loop inductance of each capacitor as it is mounted: body over the nearest plane, copper from the pads to the vias, the via pair down to the planes. The report lists the pieces; capacitors without a via to their plane are named
 - The demo board's capacitors have their vias

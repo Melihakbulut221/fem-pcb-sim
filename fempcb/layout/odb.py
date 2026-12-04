@@ -99,7 +99,7 @@ class _Job:
             self._read = lambda ref: open(ref, "rb").read()
         elif zipfile.is_zipfile(path):
             zf = zipfile.ZipFile(path)
-            self.files = {i.filename.lower(): i for i in zf.infolist() if not i.is_dir()}
+            self.files = {i.filename.replace("\\", "/").lower(): i for i in zf.infolist() if not i.is_dir()}
             self._read = zf.read
         elif tarfile.is_tarfile(path):
             tf = tarfile.open(path)
@@ -188,6 +188,7 @@ class _Features:
         self.symbols = {}
         self.records = []           # (kind, data) per feature
         self.negative = self.skipped = 0
+        self.user = None            # name -> (w, h) of a symbol drawn in the job's symbols folder
         lines = text.splitlines()
         k = 0
         while k < len(lines):
@@ -259,6 +260,25 @@ class _Features:
         else:
             self.records.append((kind, data))
 
+    def bbox(self):
+        """(w, h) of everything drawn here, for a user symbol; None if empty."""
+        lo, hi = [], []
+        for kind, d in self.records:
+            if kind == "P":
+                _, w, h, _ = self.shape(d[2], set())
+                lo.append((d[0] - w / 2, d[1] - h / 2)); hi.append((d[0] + w / 2, d[1] + h / 2))
+            elif kind in ("L", "A"):
+                w = self.shape(d[-1] if kind == "L" else d[6], set())[1]
+                xs, ys = (d[0], d[2]), (d[1], d[3])
+                lo.append((min(xs) - w / 2, min(ys) - w / 2)); hi.append((max(xs) + w / 2, max(ys) + w / 2))
+            elif kind == "S":
+                for o, _ in d:
+                    lo.append(tuple(o.min(0))); hi.append(tuple(o.max(0)))
+        if not lo:
+            return None
+        lo, hi = np.min(lo, 0), np.max(hi, 0)
+        return (2 * float(max(abs(lo[0]), abs(hi[0]))), 2 * float(max(abs(lo[1]), abs(hi[1]))))
+
     def shape(self, index, unknown):
         """(shape, w, h, corner radius) of a symbol in metres."""
         name, su = self.symbols.get(index, ("r0", 1e-6))
@@ -267,6 +287,9 @@ class _Features:
             if m:
                 kind, w, h, r = fn([float(v) for v in m.groups()])
                 return kind, w * su, h * su, r * su
+        box = self.user(name) if self.user else None
+        if box:
+            return "rect", box[0], box[1], 0.0
         unknown.add(name)
         nums = [float(v) for v in re.findall(_NUM, name)]
         size = max(nums[:2]) * su if nums else 0.5e-3
@@ -334,7 +357,10 @@ def read_odb(path):
             rows.append((int(d.get("ROW", len(rows))), d))
     if not steps:
         raise ValueError("the ODB++ job has no step")
-    step = next((s for s in steps if s in ("pcb", "cad", "board", "edit")), steps[0])
+    step = next((s for s in steps if s in ("pcb", "cad", "board", "edit", "brd")), None) or \
+        next((s for s in steps if not any(w in s for w in ("panel", "pnl", "array", "coupon"))), steps[0])
+    if len(steps) > 1:
+        lay.warnings.append(f"{len(steps)} steps in the job, read {step}")
     base = f"steps/{step}/"
     rows.sort(key=lambda q: q[0])
 
@@ -395,10 +421,19 @@ def read_odb(path):
     lay.stackup = fixed
 
     # ---- features of the copper and drill layers
-    feats = {}
+    feats, user_boxes = {}, {}
+
+    def user_symbol(name):
+        key = name.lower()
+        if key not in user_boxes:
+            text = job.text(f"symbols/{key}/features")
+            user_boxes[key] = _Features(text, unit).bbox() if text else None
+        return user_boxes[key]
+
     for name in copper + [d[0] for d in drills]:
         text = job.text(f"{base}layers/{folder[name]}/features")
         feats[name.lower()] = _Features(text or "", unit)
+        feats[name.lower()].user = user_symbol
     negative = sum(f.negative for f in feats.values())
     if negative:
         lay.warnings.append(f"{negative} negative (clearing) features on copper layers are left out: "
@@ -436,10 +471,13 @@ def read_odb(path):
                     net_of[key] = net
                 if group is not None:
                     group.append((q[1], key))
+        elif tag == "FGR":                                   # feature groups (text) follow the nets
+            net, group = "", None
         elif tag == "PKG":
+            net, group = "", None
             q = line.split(";")[0].split()
             packages.append(tuple(float(v) * eda_unit for v in q[-4:]) if len(q) >= 6 else None)
-    if not net_of:
+    if not net_of and not toeprints:
         lay.warnings.append("the job has no eda/data net list: every feature is without a net")
 
     # ---- components
@@ -470,12 +508,13 @@ def read_odb(path):
                     ref += "_"
                 comp.ref = ref
                 lay.components[ref] = comp
-                cur = (comp, {})
+                cur = (comp, {}, {})
                 comp_at[(side, len([1 for s, _ in comp_at if s == side]))] = cur
             elif q[0] == "PRP" and cur and len(q) >= 2 and q[1].lower() == "value":
                 cur[0].value = line.split("'", 1)[1].rsplit("'", 1)[0] if "'" in line else ""
             elif q[0] == "TOP" and cur and len(q) >= 9:
                 cur[1][int(q[1])] = q[8]
+                cur[2][int(q[1])] = (float(q[2]) * c_unit, float(q[3]) * c_unit)
 
     # ---- pads of component pins and vias (their features are taken out of the free list)
     used = set()
@@ -490,7 +529,16 @@ def read_odb(path):
         cu, hole, hole_layer = [], 0.0, None
         for kind, (layer, idx) in fids:
             f = feats.get(layer)
-            if f is None or idx >= len(f.records) or f.records[idx][0] not in ("P", "S"):
+            if f is None or idx >= len(f.records) or f.records[idx][0] not in ("P", "S", "L"):
+                continue
+            if f.records[idx][0] == "L":                   # an oblong pad drawn as one stroke
+                if kind == "H" or layer not in by_lower:
+                    continue
+                x0, y0, x1, y1, sym = f.records[idx][1]
+                w = f.shape(sym, unknown)[1]
+                cu.append((by_lower[layer], 0.5 * (x0 + x1), 0.5 * (y0 + y1),
+                           ("oval", float(np.hypot(x1 - x0, y1 - y0)) + w, w, 0.0),
+                           -float(np.degrees(np.arctan2(y1 - y0, x1 - x0))), (layer, idx)))
                 continue
             if f.records[idx][0] == "S":                   # a pad drawn as a filled outline
                 if kind == "H" or layer not in by_lower or not f.records[idx][1]:
@@ -514,11 +562,25 @@ def read_odb(path):
         return Pad(net, layers, x, y, shape, w, h, -rot, hole, ref, number,
                    points=extra if shape == "polygon" else None)
 
+    at_xy = {}
+
+    def by_place(side, xy):
+        """A pad feature of the outer layer at a pin position (jobs that list no FID for their pins)."""
+        layer = (copper[0] if side == "T" else copper[-1]).lower()
+        if layer not in at_xy:
+            f = feats.get(layer)
+            at_xy[layer] = {(round(d[0] * 1e6), round(d[1] * 1e6)): k for k, (kind, d) in
+                            enumerate(f.records if f else []) if kind == "P"}
+        k = at_xy[layer].get((round(xy[0] * 1e6), round(xy[1] * 1e6)))
+        return [("C", (layer, k))] if k is not None and (layer, k) not in used else []
+
     for net, side, ci, pi, fids in toeprints:
+        comp, pins, places = comp_at.get((side, ci), (None, {}, {}))
+        if not fids and pi in places:
+            fids = by_place(side, places[pi])
         cu, hole, _ = describe(fids)
         if not cu:
             continue
-        comp, pins = comp_at.get((side, ci), (None, {}))
         outer = "top" if side == "T" else "bottom"
         cu.sort(key=lambda c: copper.index(c[0]) if outer == "top" else -copper.index(c[0]))
         pad = make_pad(net, cu, hole, comp.ref if comp else "", pins.get(pi, str(pi + 1)))

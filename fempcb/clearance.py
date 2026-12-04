@@ -69,6 +69,10 @@ class ClearanceResult:
         for s in self.spacings[:limit]:
             out.append(f"  {s.net_a:<14} {s.net_b:<14} {s.volts:7.0f} V  {s.layer:<8} {s.distance * 1e3:6.3f} mm "
                        f"(needs {s.required * 1e3:.3f})  at ({s.x * 1e3:.1f}, {s.y * 1e3:.1f})")
+        touch = sum(1 for s in self.spacings if s.distance < 1e-6)
+        if touch:
+            out.append(f"  {touch} of them touch or overlap: copper of two nets in one place is a short, "
+                       "unless a pour is drawn without its clearances in this file")
         out += [f"  warning: {w}" for w in self.warnings]
         return "\n".join(out)
 

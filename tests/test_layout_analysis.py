@@ -1360,3 +1360,113 @@ def test_review_cases_of_matching_return_vias_and_set(tmp_path, capsys):
     one = Layout("single")
     one.default_stackup(["F.Cu"])
     assert one.thickness == pytest.approx(1.6e-3)
+
+
+# ---- constructs of other tools' exports (found by review, no real sample at hand)
+_IPC = """<?xml version="1.0"?><IPC-2581 revision="B" xmlns="http://webstds.ipc.org/2581">
+<Content><DictionaryStandard units="MILLIMETER">
+<EntryStandard id="R"><RectCenter width="1.0" height="0.5"/></EntryStandard></DictionaryStandard></Content>
+<Ecad name="d"><CadHeader units="MILLIMETER"/><CadData>
+<Layer name="TOP" layerFunction="CONDUCTOR" side="TOP"/><Layer name="D1" layerFunction="DIELCORE"/>
+<Layer name="BOTTOM" layerFunction="CONDUCTOR" side="BOTTOM"/>
+<Stackup name="s">%s</Stackup>
+<Step name="b">%s</Step></CadData></Ecad></IPC-2581>"""
+_IPC_STACK = """<StackupGroup name="g"><StackupLayer layerOrGroupRef="TOP" thickness="0.035" sequence="1"/>
+<StackupLayer layerOrGroupRef="D1" thickness="1.5" sequence="2"/>
+<StackupLayer layerOrGroupRef="BOTTOM" thickness="0.035" sequence="3"/></StackupGroup>"""
+
+
+def _ipc(tmp_path, step, stack=_IPC_STACK):
+    from fempcb.layout import read_layout
+    p = tmp_path / "b.xml"
+    p.write_text(_IPC % (stack, step))
+    return read_layout(str(p))
+
+
+def test_ipc2581_pads_of_one_pin_negative_sets_and_no_net(tmp_path):
+    pad = '<Pad><Location x="%g" y="5"/><StandardPrimitiveRef id="R"/><PinRef componentRef="U1" pin="9"/></Pad>'
+    lay = _ipc(tmp_path, '<LayerFeature layerRef="TOP"><Set net="GND">' + pad % 4 + pad % 6 + '</Set>'
+               '<Set net="GND" polarity="NEGATIVE"><Features><Location x="5" y="5"/><Circle diameter="2"/></Features></Set>'
+               '<Set net="No Net"><Pad><Location x="1" y="1"/><RectCenter width="1.2" height="0.4"/></Pad></Set>'
+               '</LayerFeature><LayerFeature layerRef="BOTTOM"><Set net="GND">' + pad % 4 + '</Set></LayerFeature>')
+    u9 = [p for p in lay.pads if p.name == "U1.9"]
+    assert sorted(round(p.x * 1e3) for p in u9) == [4, 6]            # both pads of the pin, not the first only
+    assert sorted(len(p.layers) for p in u9) == [1, 2]               # the same place on two layers is one pad
+    assert len(lay.pads) == 3 and lay.nets == ["GND"]                # the clearance is not copper, "No Net" no net
+    loose = next(p for p in lay.pads if not p.net)
+    assert (loose.shape, round(loose.w * 1e3, 3), round(loose.h * 1e3, 3)) == ("rect", 1.2, 0.4)
+    assert any("negative" in w for w in lay.warnings)
+
+
+def test_ipc2581_net_from_logical_net_and_micron_dictionary(tmp_path):
+    from fempcb.layout import read_layout
+    xml = (_IPC % (_IPC_STACK, '<LayerFeature layerRef="TOP"><Set><Pad><Location x="4" y="5"/>'
+                   '<StandardPrimitiveRef id="R"/><PinRef componentRef="U1" pin="1"/></Pad></Set>'
+                   '<Set net="A"><Features><UserPrimitiveRef id="L"/></Features></Set></LayerFeature>'))
+    xml = xml.replace("<Ecad", '<LogicalNet name="VDD"><PinRef componentRef="U1" pin="1"/></LogicalNet><Ecad') \
+             .replace("</Content>", '<DictionaryUser units="MICRON"><EntryUser id="L"><Line startX="0" startY="0" '
+                      'endX="1000" endY="0"><LineDesc lineEnd="ROUND" lineWidth="200"/></Line></EntryUser>'
+                      '</DictionaryUser></Content>')
+    p = tmp_path / "b.xml"
+    p.write_text(xml)
+    lay = read_layout(str(p))
+    assert lay.pads[0].net == "VDD"
+    assert abs(lay.tracks[0].width - 0.2e-3) < 1e-9 and abs(lay.tracks[0].length - 1e-3) < 1e-9
+
+
+def test_altium_outline_arcs_plane_layers_and_bad_stack():
+    from fempcb.layout.altium import _Builder
+    V = [(100, 0, 0), (900, 0, 1, 900, 100, 270, 360), (1000, 100, 0), (1000, 500, 1, 900, 500, 0, 90),
+         (900, 600, 0), (100, 600, 1, 100, 500, 90, 180), (0, 500, 0), (0, 100, 1, 100, 100, 180, 270)]
+    p = {}
+    for i, v in enumerate(V):
+        p.update({f"VX{i}": f"{v[0]}mil", f"VY{i}": f"{v[1]}mil", f"KIND{i}": str(v[2])})
+        if v[2]:
+            p.update({f"CX{i}": f"{v[3]}mil", f"CY{i}": f"{v[4]}mil", f"R{i}": "100mil", f"SA{i}": str(v[5]),
+                      f"EA{i}": str(v[6])})
+    pts = _Builder._vertices(p) / 25.4e-6
+    x, y = pts[:, 0], pts[:, 1]
+    area = 0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+    step = np.hypot(*(pts - np.roll(pts, 1, 0)).T)
+    assert abs(area - (600000 - (4 - np.pi) * 1e4)) < 200 and step.min() > 5 and len(pts) == len({tuple(q) for q in pts.round(3)})
+
+    b = _Builder("x")
+    b.board({"LAYER1NAME": "Top", "LAYER1NEXT": "39", "LAYER39NAME": "Plane", "LAYER39NEXT": "40",
+             "LAYER40NAME": "Split", "LAYER40NEXT": "32", "LAYER32NAME": "Bottom", "LAYER32NEXT": "1",
+             "PLANE1NETNAME": "GND", "PLANE2NETNAME": "(Multiple Nets)"})
+    assert [l.name for l in b.lay.stackup if l.kind == "copper"] == ["Top", "Plane", "Split", "Bottom"]   # the loop ends
+    b.track(39, -1, 0, 0, 1e-3, 0, 1e-4)             # a split line drawn on the plane is not a conductor
+    b.via(-1, 0, 0, 6e-4, 3e-4, 2, 3)                # layers that are not in the stack
+    lay = b.finish()
+    assert not lay.tracks and lay.vias[0].layers == ("Top", "Bottom")
+    assert set(b.plane_net.values()) == {"GND"} and sum("plane" in w for w in lay.warnings) == 2
+
+
+def _odb_job(tmp_path, files, steps=("pcb",)):
+    m = "".join(f"STEP {{\n   COL={i + 1}\n   NAME={s.upper()}\n}}\n\n" for i, s in enumerate(steps))
+    for i, (name, typ) in enumerate((("comp_+_top", "COMPONENT"), ("top", "SIGNAL"), ("bottom", "SIGNAL"))):
+        m += f"LAYER {{\n   ROW={i + 1}\n   CONTEXT=BOARD\n   TYPE={typ}\n   NAME={name.upper()}\n   POLARITY=POSITIVE\n}}\n\n"
+    files = {"matrix/matrix": m, "misc/info": "JOB_NAME=x\nUNITS=MM\n", **files}
+    for rel, txt in files.items():
+        f = tmp_path / "job" / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(txt)
+    return str(tmp_path / "job")
+
+
+def test_odb_user_symbols_text_after_nets_and_pins_without_features(tmp_path):
+    from fempcb.layout import read_layout
+    B = "steps/brd/"
+    sym = "UNITS=MM\nS P 0\nOB -0.5 -0.3 I\nOS -0.5 0.3\nOS 0.5 0.3\nOS 0.5 -0.3\nOS -0.5 -0.3\nOE\nSE\n"
+    feat = ("UNITS=MM\n$0 r200\n$1 pad_sot23_1\n$2 rect1000x500\nL 0 0 5 0 0 P 0\nL 0 4 1 4 0 P 0\n"
+            "P 3 3 1 P 0 0\nP 8.5 9 2 P 0 0\nP 9.5 9 2 P 0 0\n")
+    eda = ("UNITS=MM\nLYR top bottom\nNET GND\nSNT TRC\nFID C 0 0\nSNT TOP T 0 0\nNET VCC\nSNT TOP T 0 1\n"
+           "PKG R0603 1.0 -1 -0.5 1 0.5;\nPIN 1 S -0.5 0 0 U U\nFGR TEXT\nFID C 0 1\n")
+    comp = "UNITS=MM\nCMP 0 9 9 0.0 N R1 RES ;0=1\nTOP 0 8.5 9 0 N 0 0 1\nTOP 1 9.5 9 0 N 1 0 2\n"
+    lay = read_layout(_odb_job(tmp_path, {B + "layers/top/features": feat, B + "layers/bottom/features": "UNITS=MM\n",
+                                          B + "eda/data": eda, B + "layers/comp_+_top/components": comp,
+                                          "symbols/pad_sot23_1/features": sym}, steps=("panel", "brd")))
+    assert {t.net for t in lay.tracks} == {"GND", ""}                # the text stroke keeps no net
+    assert {p.name: p.net for p in lay.pads if p.ref} == {"R1.1": "GND", "R1.2": "VCC"}   # found by their place
+    user = next(p for p in lay.pads if not p.ref)
+    assert (round(user.w * 1e3, 3), round(user.h * 1e3, 3)) == (1.0, 0.6)                 # size of the drawn symbol
