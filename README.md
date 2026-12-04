@@ -64,7 +64,7 @@ The demo is a 60 × 40 mm four-layer board with faults planted in it. The
 report finds them:
 
 ```text
-fempcb demo board: FAIL (28 of 37 checks pass)
+fempcb demo board: FAIL (18 of 27 limits met, 10 values without a limit)
   rail +3V3
     [PASS] voltage drop at U3: 0.1598 % (limit 3 %) - 5.3 mV of 3.3 V
     [FAIL] current density: 23.98 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the copper there needs at least 1.6x the cross-section (wider, thicker, or a parallel layer; more where the current crowds into a via, a pad or the mouth of a neck)
@@ -78,24 +78,24 @@ fempcb demo board: FAIL (28 of 37 checks pass)
     [FAIL] current density: 19.23 A/mm2 (limit 15 A/mm2) - on F.Cu at (5.5, 31.3) mm; the copper there needs at least 1.3x the cross-section (wider, thicker, or a parallel layer; more where the current crowds into a via, a pad or the mouth of a neck)
   thermal
     [PASS] hottest point of the board: 85.89 C (limit 100 C) - ambient 40 C
-    [PASS] junction of U1: 93.94 C (limit 125 C) - 0.9 W, board under it 83.1 C
-    [PASS] junction of U2: 92.3 C (limit 105 C) - 1.2 W, board under it 83.1 C
-    [PASS] junction of U3: 87.74 C (limit 105 C) - 0.4 W, board under it 79.7 C
+    [PASS] junction of U1: 93.94 C (limit 125 C) - 0.9 W, board under it 83.1 C on average
+    [PASS] junction of U2: 92.3 C (limit 105 C) - 1.2 W, board under it 83.1 C on average
+    [PASS] junction of U3: 87.74 C (limit 105 C) - 0.4 W, board under it 79.7 C on average
   impedance
     [PASS] USB_N differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_P
     [PASS] USB_P differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_N
     [PASS] CLK, target 50 ohm: 1.7 % off (limit 10 % off) - Z0 49.2 .. 49.2 ohm over 69.8 mm
     [FAIL] CLK length over a plane gap: 2.452 mm (limit 0 mm)
-    [FAIL] USB_P manufacturing yield: 97.33 % (limit 99 %) - 3-sigma range 84.3 .. 102.0 ohm on F.Cu
+    [FAIL] USB_P manufacturing yield: 97.33 % (at least 99 %) - 3-sigma range 84.3 .. 102.0 ohm on F.Cu
   channel CLK
     [PASS] insertion loss up to 3 GHz: 0.8477 dB (limit 1.5 dB) - U2.6 to U3.3, 69.8 mm
-    [PASS] return loss up to 3 GHz: 39.46 dB (limit 15 dB)
-    [PASS] eye height at 2 Gbit/s: 96.32 % (limit 70 %) - share of the swing, 150 ps edges, channel alone
+    [PASS] return loss up to 3 GHz: 39.46 dB (at least 15 dB)
+    [PASS] eye height at 2 Gbit/s: 96.32 % (at least 70 %) - share of the swing, 150 ps edges, channel alone
   channel USB_P
     [PASS] skew inside the pair: 0.5268 ps (limit 5 ps) - USB_P is +0.10 mm against USB_N
     [PASS] insertion loss up to 2.5 GHz: 0.3965 dB (limit 1.5 dB) - J2.1 to U2.4, 39.8 mm
-    [PASS] return loss up to 2.5 GHz: 27.6 dB (limit 15 dB)
-    [PASS] eye height at 0.48 Gbit/s: 99.26 % (limit 80 %) - share of the swing, 521 ps edges, channel alone
+    [PASS] return loss up to 2.5 GHz: 27.6 dB (at least 15 dB)
+    [PASS] eye height at 0.48 Gbit/s: 99.26 % (at least 80 %) - share of the swing, 521 ps edges, channel alone
   crosstalk
     [FAIL] CLK from RST: 2.856 % (limit 2 %) - near end, 11.2 mm side by side at 0.20 mm on F.Cu; about 1.2x the centre spacing would meet the limit
   timing
@@ -261,7 +261,7 @@ position.
 
 ## Validation
 
-`pytest` runs 116 tests. Those with a closed-form reference:
+`pytest` runs 123 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|

@@ -64,6 +64,7 @@ class Check:
     status: str         # pass, fail, warn, info
     detail: str = ""
     at: tuple = None    # (x, y, layer or None) in metres where the check has a place on the board
+    bound: str = "max"  # "max": the value may not go over the limit; "min": not under it
 
     def as_dict(self):
         d = {k: (None if isinstance(v, float) and not np.isfinite(v) else v)
@@ -105,14 +106,17 @@ class ProjectResult:
         return not self.failed
 
     def summary(self):
+        n = {s: sum(c.status == s for c in self.checks) for s in ("pass", "fail", "info", "warn")}
         out = [f"{self.name}: {'PASS' if self.passed else 'FAIL'} "
-               f"({len(self.checks) - len(self.failed)} of {len(self.checks)} checks pass)"]
+               f"({n['pass']} of {n['pass'] + n['fail']} limits met"
+               + (f", {n['info']} values without a limit" if n["info"] else "")
+               + (f", {n['warn']} not evaluated" if n["warn"] else "") + ")"]
         group = None
         for c in self.checks:
             if c.group != group:
                 group = c.group
                 out.append(f"  {group}")
-            lim = "" if c.limit is None else f" (limit {c.limit:g} {c.unit})"
+            lim = "" if c.limit is None else f" ({'at least' if c.bound == 'min' else 'limit'} {c.limit:g} {c.unit})"
             val = "n/a" if c.value is None or not np.isfinite(c.value) else f"{c.value:.4g} {c.unit}"
             out.append(f"    [{c.status.upper():4}] {c.name}: {val}{lim}"
                        + (f" - {c.detail}" if c.detail else ""))
@@ -176,7 +180,7 @@ class ProjectResult:
         if self.timing:
             d["timing"] = [{"name": g.name, "spread_ps": g.spread * 1e12,
                             "nets": [{"net": n.net, "length_mm": n.length / MM, "vias": n.vias,
-                                      "delay_ps": n.delay * 1e12, "behind_ps": n.behind * 1e12,
+                                      "delay_ps": n.delay * 1e12, "behind_ps": n.behind * 1e12 + 0.0,
                                       "add_length_mm": n.add_length / MM} for n in g.nets]}
                            for g in self.timing]
         for net, t in self.tolerance.items():
@@ -317,7 +321,8 @@ def _check(checks, group, name, value, limit, unit, detail="", lower=False):
     else:
         slack = 1e-9 * max(abs(limit), 1e-12)                # a value exactly at its limit meets it
         status = "pass" if (value >= limit - slack if lower else value <= limit + slack) else "fail"
-    checks.append(Check(group, name, None if value is None else float(value), limit, unit, status, detail))
+    checks.append(Check(group, name, None if value is None else float(value), limit, unit, status, detail,
+                        bound="min" if lower else "max"))
     return status
 
 
@@ -348,7 +353,7 @@ def _with_returns(rails, layout, warnings):
         for s in rail.get("sources") or []:
             ref = gpads(s["pads"])
             if ref and ref not in [q["pads"] for q in sources]:
-                sources.append({"pads": ref, "voltage": 0.0, "name": s.get("name") or s["pads"]})
+                sources.append({"pads": ref, "voltage": 0.0, "name": s.get("name") or ref})
         for s in rail.get("sinks") or []:
             ref = gpads(s["pads"])
             if ref:
@@ -379,6 +384,13 @@ def _pads_centre(layout, spec, net=None):
     return float(np.mean([p.x for p in pads])), float(np.mean([p.y for p in pads]))
 
 
+def _stackup_entries(layout):
+    """The stackup of a layout as a project writes it."""
+    return [{"copper_um": round(l.thickness * 1e6, 1)} if l.kind == "copper" else
+            {"dielectric_um": round(l.thickness * 1e6, 1), "eps_r": l.eps_r, "tand": l.tand}
+            for l in layout.stackup if l.kind in ("copper", "dielectric")]
+
+
 def run_project(proj, layout=None, progress=None):
     """Run every analysis of a project (a dict or the path of a JSON file)."""
     if isinstance(proj, (str, os.PathLike)):
@@ -397,8 +409,17 @@ def run_project(proj, layout=None, progress=None):
     res.warnings += list(layout.warnings)
     ys = -1.0 if getattr(layout, "y_down", False) else 1.0    # y as the layout file counts it
     if proj.get("stackup"):
+        guessed = any("no stackup" in w for w in res.warnings) and proj["stackup"] == _stackup_entries(layout)
         apply_stackup(layout, proj["stackup"])
         res.warnings = [w for w in res.warnings if "no stackup" not in w and "permittivity" not in w]
+        if guessed:
+            res.warnings.insert(0, "the board file has no stackup and the project still holds the guess written "
+                                   "by `fempcb init` (evenly spaced FR-4): put the real thicknesses under "
+                                   "\"stackup\", every number here depends on them")
+    if proj.get("_starter"):
+        res.warnings.insert(0, "the inputs are the starter guesses (which pins feed and load each rail, the "
+                               "currents, the powers, the limits): this shows what a report looks like, "
+                               "not whether the board is good")
     res.timings["read"] = time.time() - t0
     pitch = proj.get("pitch_mm")
     pitch = pitch * MM if pitch else None
@@ -529,8 +550,10 @@ def run_project(proj, layout=None, progress=None):
         i, j = np.unravel_index(int(np.nanargmax(rt.temperature[hot])), rt.temperature[hot].shape)
         _place(res.checks, rt.grid.x0 + i * rt.grid.pitch, rt.grid.y0 + j * rt.grid.pitch, hot)
         for c in sorted(rt.components, key=lambda q: -q.junction):
+            bare = c.ref in th.parts and th.parts[c.ref][1] is None
             _check(res.checks, "thermal", f"junction of {c.ref}", c.junction, c.limit, "C",
-                   f"{c.power:g} W, board under it {c.board:.1f} C")
+                   f"{c.power:g} W, board under it {c.board:.1f} C on average"
+                   + ("; no theta_jb given, so this is the hottest board point under the part" if bare else ""))
             if c.ref in layout.components:
                 _place(res.checks, layout.components[c.ref].x, layout.components[c.ref].y)
         hot_checks = [c for c in res.checks if c.group == "thermal" and c.status == "fail"]
@@ -568,13 +591,15 @@ def run_project(proj, layout=None, progress=None):
         if tp.get("transient_s"):
             say("solving the warm-up")
             th.clear_joule()
-            for r in res.dc.values():
+            for r in res.dc.values() if couple else ():
                 th.add_joule(r)
             tr = th.solve_transient(float(tp["transient_s"]), steps=int(tp.get("transient_steps", 100)))
             res.transient = tr
-            t90 = tr.time_to(0.9)
+            t90 = tr.time_to(0.9, final=rt.t_max)       # of the way to the steady value, not to the end of the run
             _check(res.checks, "thermal", "time to 90 % of the warm-up", t90, None, "s",
-                   f"board reaches {tr.t_max:.1f} C after {tp['transient_s']:g} s (steady {rt.t_max:.1f} C)")
+                   f"board reaches {tr.t_max:.1f} C after {tp['transient_s']:g} s (steady {rt.t_max:.1f} C)"
+                   + ("" if t90 is not None else "; 90 % of the steady rise is not reached in that time, "
+                      "set a longer transient_s"))
             if lim["board_temp_c"] is not None and rt.t_max > lim["board_temp_c"]:
                 h = tr.history
                 over = [t for t, y in zip(h["time"], h["board_max"]) if y > lim["board_temp_c"]]
@@ -700,7 +725,9 @@ def run_project(proj, layout=None, progress=None):
                    spec.get("max_insertion_loss_db"), "dB", f"{spec['from']} to {spec['to']}, {r.length / MM:.1f} mm")
             _check(res.checks, g, f"return loss up to {f_hi / 1e9:g} GHz", float(r.return_loss_db()[band].min()),
                    spec.get("min_return_loss_db"), "dB", "", lower=True)
-            _check(res.checks, g, "delay", r.delay * 1e12, spec.get("max_delay_ps"), "ps")
+            _check(res.checks, g, "delay", r.delay * 1e12, spec.get("max_delay_ps"), "ps",
+                   "of the differential mode between the two ends; the impedance and timing tables give "
+                   "each net on its own, over all of its copper" if r.partner else "")
             if r.eye is not None:
                 e = r.eye
                 _check(res.checks, g, f"eye height at {e.bitrate / 1e9:g} Gbit/s", 100 * e.height,
@@ -971,9 +998,7 @@ def starter_project(board_path, layout=None):
     }
     if any("no stackup" in w for w in layout.warnings):
         # the file gave none: put the guess in the project, where it can be corrected
-        proj["stackup"] = [{"copper_um": round(l.thickness * 1e6, 1)} if l.kind == "copper" else
-                           {"dielectric_um": round(l.thickness * 1e6, 1), "eps_r": l.eps_r, "tand": l.tand}
-                           for l in layout.stackup if l.kind in ("copper", "dielectric")]
+        proj["stackup"] = _stackup_entries(layout)
     if pairs:
         proj["impedance"] = {"targets": [{"nets": pairs[:8], "zdiff": 100.0, "tolerance_percent": 10.0}]}
         proj["crosstalk"] = {"nets": pairs[:8], "rise_time_ps": 200.0, "max_percent": 5.0}

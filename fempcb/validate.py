@@ -49,7 +49,7 @@ _RANGE = {
     "r_series": (0, True, 1e9), "ambient_c": (-273.15, False, 1e4), "temperature_c": (-273.15, False, 1e4),
     "h_top": (0, True, 1e6), "h_bot": (0, True, 1e6), "emissivity": (0, True, 1), "airflow_m_s": (0, True, 300),
     "transient_s": (0, False, 1e9), "transient_steps": (1, True, 1e5), "pitch_mm": (0, False, 100),
-    "theta_jb": (0, True, 1e6), "theta_jc": (0, True, 1e6), "theta_sa": (0, True, 1e6),
+    "theta_jb": (0, False, 1e6), "theta_jc": (0, True, 1e6), "theta_sa": (0, True, 1e6),
     "resistance": (0, False, 1e9), "r_per_length": (0, False, 1e9), "radius_mm": (0, False, 1e3),
     "k_dielectric": (0, False, 1e3), "z0": (0, False, 1e4), "zdiff": (0, False, 1e4), "z_ref": (0, False, 1e4),
     "tolerance_percent": (0, False, 100), "yield_min_percent": (0, True, 100),

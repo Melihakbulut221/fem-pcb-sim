@@ -123,19 +123,21 @@ a neck, their current densities add.
   convection value for that air speed.
 - A component with `theta_jb` (K/W) gets its own junction node; with
   `theta_jc` as well, its case also loses heat to the air. Without either,
-  its power goes straight into the board under its outline. `theta_sa` puts
+  its power goes straight into the board under its outline and its
+  "junction" is the hottest board point under it. `theta_sa` puts
   a heat sink on the case: its resistance to the air in K/W, interface
   included, in place of the bare case surface (needs `theta_jb`).
 - `edge_sinks` clamp a board edge (`left`, `right`, `top`, `bottom`) to a
   chassis temperature through a contact resistance in K·m/W, as a wedge lock
   does. `mounts` are screws: a position, a temperature and a resistance in K/W.
+  A contact is shared between the layers by the copper each has at that place.
   Positions are in the frame of the report's figures.
 - With `couple_joule` (the default) the copper loss of every rail heats the
   board and the copper resistance follows the temperature.
 
 - `transient_s` adds a warm-up run from ambient with everything switched on
   at t = 0 for that many seconds: the report gets the curves and the time to
-  90 % of the rise (and, when the steady state is over the board limit, the
+  90 % of the rise to the steady temperature (and, when the steady state is over the board limit, the
   time until the limit is crossed).
 
 Checks: hottest point of the board (`board_temp_c`) and each junction

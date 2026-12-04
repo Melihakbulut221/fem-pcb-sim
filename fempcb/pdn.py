@@ -155,6 +155,7 @@ class DCAnalysis:
         self.pitch = pitch or auto_pitch(layout)
         _check_pitch(layout, self.pitch)
         self.plating = plating
+        self.temperature = float(temperature)       # the copper temperature self.sigma stands for
         self.sigma = 1.0 / (RHO_CU_20 * (1.0 + alpha * (temperature - 20.0)))
         self.alpha = alpha
         self.sources = {}

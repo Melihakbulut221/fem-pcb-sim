@@ -219,6 +219,7 @@ def _cmd_init(a):
 def _cmd_run(a):
     from .project import run_project
     from .report import write_reports
+    starter = False
     if os.path.isdir(a.project) or not a.project.lower().endswith(".json"):
         # a board instead of a project: start from the guesses, as `init` writes them
         stem = a.project.rstrip("/\\") if os.path.isdir(a.project) else os.path.splitext(a.project)[0]
@@ -227,14 +228,17 @@ def _cmd_run(a):
             print(f"using the project beside the board: {project}", file=sys.stderr)
         else:
             _cmd_init(argparse.Namespace(board=a.project, out=project))
+            starter = True
             print("running it as it is: the result shows what the report looks like, not whether the board "
                   "is good", file=sys.stderr)
         a.project = project
     project = a.project
-    if a.set:
+    if a.set or starter:
         from .project import load_project
         project = load_project(a.project)
-        for item in a.set:
+        if starter:
+            project["_starter"] = True               # for this run only, the file is not marked
+        for item in a.set or ():
             key, eq, raw = item.partition("=")
             if not eq:
                 raise ValueError(f"--set wants KEY=VALUE, got {item!r}")

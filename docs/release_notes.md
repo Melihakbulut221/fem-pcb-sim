@@ -12,11 +12,25 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.10.5-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.5-py3-none-any.whl matplotlib` |
+| `fempcb-0.10.6-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.6-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
+
+**New in 0.10.6**
+
+The thermal model checked against closed forms, and the outputs against each other:
+
+- Copper temperature was counted twice when a rail with `copper_temp_c` was solved together with the temperature; the loss came out up to a third too high
+- A mount or cooled edge now presses on the copper that is there: its resistance holds when only some layers are poured at the contact (it was split evenly over the layers, which doubled or tripled it)
+- Contacts that overlap each keep their own temperature (the last one given used to win); the two corner nodes of a cooled edge count half a pitch each
+- The warm-up with `couple_joule: false` no longer includes copper loss, and "time to 90 %" is measured against the steady temperature, not against where the run happened to end
+- `theta_jb: 0` is refused with a clear message, `theta_sa: 0` is a perfect heat sink and no longer "no heat sink"
+- A part without `theta_jb` reports the hottest board point under it (it used to report the mean, which could lie below the board's hottest point at the same place)
+- Reports: a check knows whether its limit is a minimum or a maximum (`"bound"` in the JSON, "at least" in the text, the right wording in JUnit); the first line counts limits met apart from values without a limit; values keep four figures in the HTML
+- A run on starter guesses and a stackup that is still the guess of `fempcb init` are flagged at the top of every output, not only in the terminal
+- The ground-return table names the ground pads and shows the rise as a positive voltage; timing differences have the same sign in the HTML and the JSON
 
 **New in 0.10.5**
 

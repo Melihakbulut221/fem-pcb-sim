@@ -68,14 +68,17 @@ class ThermalMapResult:
     warnings: list = field(default_factory=list)
     history: dict = field(default=None, repr=False)   # transient runs: time, board_max, parts
 
-    def time_to(self, fraction=0.9, ref=None):
+    def time_to(self, fraction=0.9, ref=None, final=None):
         """Time at which the hottest board point (or a part) has made
-        ``fraction`` of its rise in a transient run; None if not reached."""
+        ``fraction`` of its way from the start to ``final`` (the steady
+        value; default: where the run ended, which is only the same thing
+        when the run was long enough); None if not reached."""
         h = self.history
         y = np.array(h["parts"][ref] if ref else h["board_max"])
         t = np.array(h["time"])
-        level = y[0] + fraction * (y[-1] - y[0])
-        k = np.flatnonzero(y >= level)
+        end = y[-1] if final is None else float(final)
+        level = y[0] + fraction * (end - y[0])
+        k = np.flatnonzero(y >= level if end >= y[0] else y <= level)
         if not len(k) or k[0] == 0:
             return None
         i = k[0]
@@ -228,15 +231,17 @@ class ThermalAnalysis:
             for g in range(ks[0], ks[-1]):
                 barrel[g][i, j] += area
 
-        blocks, couple, caps = [], [], []
+        blocks, couple, caps, sheets = [], [], [], []
         for k, name in enumerate(copper):
             t_cu = lay.layer(name).thickness
             f = fills[name][ci, cj]
             t_d = 0.5 * (gaps[k - 1] if k > 0 else 0.0) + 0.5 * (gaps[k] if k < len(gaps) else 0.0)
             g = self.k_cu * t_cu * f + self.k_d * (t_cu * (1.0 - f) + t_d)
             blocks.append(fem.stiffness(mesh, g))
+            sheets.append(fem.load(mesh, g))               # how well each node of the layer spreads heat
             caps.append(fem.load(mesh, RHO_C_CU * t_cu * f + RHO_C_FR4 * (t_cu * (1.0 - f) + t_d)))   # J/K per node
         self._caps = np.concatenate(caps)
+        self._sheets = np.array(sheets)
         for g, gap in enumerate(gaps):
             frac = np.minimum(barrel[g] / a_cell, 0.5)[ci, cj]
             kz = self.k_d * (1.0 - frac) + self.k_cu * frac
@@ -317,26 +322,37 @@ class ThermalAnalysis:
                 p_joule += float(watts[ok].sum())
 
         # chassis contacts
+        # a contact presses on the copper that is there: its conductance is shared
+        # between the layers in proportion to what each can carry away at that place
         sink_g = np.zeros(n)
-        sink_t = np.zeros(n)
+        sink_gt = np.zeros(n)                        # sum of conductance x temperature, contacts may overlap
+        sheets = self._sheets
         xs, ys = mesh.nodes[:, 0], mesh.nodes[:, 1]
         bx0, bx1, by0, by1 = xs.min(), xs.max(), ys.min(), ys.max()
         for side, temp, r_len in self.edges:
             sel = {"left": xs <= bx0 + 1e-9, "right": xs >= bx1 - 1e-9,
                    "bottom": ys <= by0 + 1e-9, "top": ys >= by1 - 1e-9}[side]
             nodes = np.flatnonzero(sel)
-            g_node = grid.pitch / max(r_len, 1e-6 * grid.pitch) / nl
+            if len(nodes) == 0:
+                continue
+            along = ys[nodes] if side in ("left", "right") else xs[nodes]
+            length = np.full(len(nodes), grid.pitch)
+            if len(nodes) > 1:                       # the two end nodes stand for half a pitch each
+                length[[int(np.argmin(along)), int(np.argmax(along))]] *= 0.5
+            g_node = length / max(r_len, 1e-6 * grid.pitch)
+            share = sheets[:, nodes] / sheets[:, nodes].sum(axis=0)
             for k in range(nl):
-                sink_g[nodes + k * m] += g_node
-                sink_t[nodes + k * m] = temp
+                sink_g[nodes + k * m] += g_node * share[k]
+                sink_gt[nodes + k * m] += g_node * share[k] * temp
         for x, y, temp, res, radius in self.mounts:
             nodes = np.flatnonzero((xs - x) ** 2 + (ys - y) ** 2 <= max(radius, grid.pitch) ** 2)
             if len(nodes) == 0:
                 warnings.append(f"mount at ({x * 1e3:.1f}, {y * 1e3:.1f}) mm is off the board")
                 continue
+            share = sheets[:, nodes] / sheets[:, nodes].sum()
             for k in range(nl):
-                sink_g[nodes + k * m] += 1.0 / res / (len(nodes) * nl)
-                sink_t[nodes + k * m] = temp
+                sink_g[nodes + k * m] += share[k] / res
+                sink_gt[nodes + k * m] += share[k] / res * temp
 
         # components
         extra = nl * m
@@ -353,7 +369,7 @@ class ThermalAnalysis:
             rhs[jn] += power
             if tjc is not None:
                 h_face = self.h_top if side == "top" else self.h_bot
-                theta_ca = self.heatsinks.get(ref) or 1.0 / max(h_face * area, 1e-12)
+                theta_ca = self.heatsinks[ref] if ref in self.heatsinks else 1.0 / max(h_face * area, 1e-12)
                 g_amb = 1.0 / (tjc + theta_ca)
                 diag[jn] += g_amb
                 rhs[jn] += g_amb * self.t_amb
@@ -378,7 +394,7 @@ class ThermalAnalysis:
         film[top:top + m] += conv_top + h0 * area_node
         film[bot:bot + m] += conv_bot + h0 * area_node
         d = diag + film + sink_g
-        r0 = rhs + film * self.t_amb + sink_g * sink_t
+        r0 = rhs + film * self.t_amb + sink_gt
         key = (repr(self.parts), repr(self.heatsinks), repr(self.edges), repr(self.mounts), self.h_top, self.h_bot,
                self.emissivity, self.t_amb)
         if True:                                             # the matrix is cheap, its factors are kept
@@ -468,12 +484,13 @@ class ThermalAnalysis:
         for (ref, power, tjb, tjc, limit, w, off, area, side), jn in zip(parts, part_nodes):
             t_board = float(w @ temp[off:off + m])
             if jn is None:
-                comps.append(ComponentTemp(ref, power, t_board, t_board, t_board, limit))
+                t_hot = float(np.max(temp[off:off + m][w > 0]))
+                comps.append(ComponentTemp(ref, power, t_board, t_hot, t_hot, limit))
             else:
                 tj = float(temp[jn])
                 if tjc is not None:
                     h_face = self.h_top if side == "top" else self.h_bot
-                    theta_ca = self.heatsinks.get(ref) or 1.0 / max(h_face * area, 1e-12)
+                    theta_ca = self.heatsinks[ref] if ref in self.heatsinks else 1.0 / max(h_face * area, 1e-12)
                     t_case = tj - (tj - self.t_amb) * tjc / (tjc + theta_ca)
                 else:
                     t_case = tj
@@ -483,7 +500,7 @@ class ThermalAnalysis:
         p_conv += float(np.sum(diag * (temp - self.t_amb)))        # through component cases
         p_rad = float(np.sum(h_rad[:m] * area_node * (temp[top:top + m] - self.t_amb))
                       + np.sum(h_rad[m:] * area_node * (temp[bot:bot + m] - self.t_amb)))
-        p_sink = float(np.sum(sink_g * (temp - sink_t)))
+        p_sink = float(np.sum(sink_g * temp - sink_gt))
         p_in = sum(p[1] for p in parts) + p_joule
         return ThermalMapResult(grid=grid, layers=copper, temperature=res_t, components=comps,
                                 power_in=p_in, power_convected=p_conv, power_radiated=p_rad,
@@ -491,7 +508,8 @@ class ThermalAnalysis:
                                 warnings=warnings, history=history)
 
     def layer_scale(self, result, dc_grid, alpha=0.00393, t_ref=20.0):
-        """Conductivity multipliers 1 / (1 + alpha (T - t_ref)) on a DC grid."""
+        """Conductivity multipliers on a DC grid, relative to copper at ``t_ref``:
+        (1 + alpha (t_ref - 20)) / (1 + alpha (T - 20))."""
         out = {}
         g = result.grid
         xi = np.clip(np.round((dc_grid.xc - g.x0) / g.pitch).astype(int), 0, g.nx)
@@ -499,7 +517,7 @@ class ThermalAnalysis:
         for name, tt in result.temperature.items():
             t = tt[np.ix_(xi, yj)]
             t = np.where(np.isnan(t), self.t_amb, t)
-            out[name] = 1.0 / (1.0 + alpha * (t - t_ref))
+            out[name] = (1.0 + alpha * (t_ref - 20.0)) / (1.0 + alpha * (t - 20.0))
         return out
 
 
@@ -517,7 +535,7 @@ def solve_board_electrothermal(dc_analyses, thermal, tol=0.05, max_iter=25):
         for r in results:
             thermal.add_joule(r)
         rt = thermal.solve()
-        scale = [thermal.layer_scale(rt, r.grid, a.alpha) for a, r in zip(dc_analyses, results)]
+        scale = [thermal.layer_scale(rt, r.grid, a.alpha, a.temperature) for a, r in zip(dc_analyses, results)]
         if last is not None and abs(rt.t_max - last) < tol:
             return results, rt, it
         if rt.t_max > 1000.0:

@@ -1649,3 +1649,136 @@ def test_hyp_constructs_of_other_exporters(tmp_path):
     assert abs(lay.vias[0].size - 0.03 * 25.4e-3) < 1e-9
     assert len(lay.polygons[0].holes) == 1                    # the void came before its polygon
     assert any("pad stack" in w for w in lay.warnings) and any("GNDPLANE" in w for w in lay.warnings)
+
+
+def _poured(length, width, n_cu=2, top_only=False, parts=()):
+    """A bare board, poured on every copper layer (or on the top one only)."""
+    from fempcb.layout import Component, Layout, Polygon, StackLayer
+    lay = Layout("b")
+    names = [f"L{k + 1}" for k in range(n_cu)]
+    gaps = [1.5e-3] if n_cu == 2 else [0.2e-3, 1.0e-3, 0.2e-3]
+    for k, nm in enumerate(names):
+        lay.stackup.append(StackLayer(nm, "copper", 35e-6))
+        if k < n_cu - 1:
+            lay.stackup.append(StackLayer(f"d{k}", "dielectric", gaps[k]))
+    box = np.array([[0, 0], [length, 0], [length, width], [0, width]], float)
+    lay.outline = [box]
+    for nm in names[:1] if top_only else names:
+        lay.polygons.append(Polygon(nm, "GND", box))
+    for ref, bb in parts:
+        lay.components[ref] = Component(ref, "", "", 0.5 * (bb[0] + bb[2]), 0.5 * (bb[1] + bb[3]), 0.0, "top",
+                                        tuple(bb))
+    return lay
+
+
+def test_mount_resistance_holds_whatever_layers_carry_copper():
+    """A screw of R K/W as the only way out: the copper at it sits P x R above the
+    chassis, also when only one of four layers is poured there."""
+    from fempcb.boardthermal import ThermalAnalysis
+    for n_cu in (2, 4):
+        lay = _poured(40e-3, 40e-3, n_cu, top_only=True, parts=[("U1", (15e-3, 15e-3, 25e-3, 25e-3))])
+        th = ThermalAnalysis(lay, pitch=1e-3, h_top=0.0, h_bot=0.0, emissivity=0.0)
+        th.set_power("U1", 2.0)
+        th.add_mount(20e-3, 20e-3, 50.0, 4.0, 3e-3)
+        r = th.solve()
+        t = r.temperature["L1"]
+        i, j = np.meshgrid(np.arange(t.shape[0]), np.arange(t.shape[1]), indexing="ij")
+        at = float(np.mean(t[(i - 20) ** 2 + (j - 20) ** 2 <= 9]))      # over the contact
+        assert abs(at - 58.0) < 0.5, (n_cu, at)              # 50 + 2 W x 4 K/W
+        assert abs(r.power_to_sinks - 2.0) < 1e-6
+
+
+def test_overlapping_sinks_each_keep_their_own_temperature():
+    """Two mounts on the same place at 30 C and 70 C, 5 K/W each, 2 W: the board
+    settles at (30 + 70) / 2 + 2 x 2.5 = 55 C, not near the last one given."""
+    from fempcb.boardthermal import ThermalAnalysis
+    lay = _poured(20e-3, 20e-3, parts=[("U1", (5e-3, 5e-3, 15e-3, 15e-3))])
+    th = ThermalAnalysis(lay, pitch=1e-3, h_top=0.0, h_bot=0.0, emissivity=0.0)
+    th.set_power("U1", 2.0)
+    th.add_mount(10e-3, 10e-3, 30.0, 5.0, 30e-3)
+    th.add_mount(10e-3, 10e-3, 70.0, 5.0, 30e-3)
+    r = th.solve()
+    mean = 0.5 * (np.nanmean(r.temperature["L1"]) + np.nanmean(r.temperature["L2"]))
+    assert abs(mean - 55.0) < 0.5, mean
+    assert abs(r.power_to_sinks - 2.0) < 1e-6
+
+
+def test_edge_sink_length_is_the_board_edge():
+    """A strip cooled at one short edge through r K m/W: the drop across the
+    contact is P r / W, the two corner nodes counting half a pitch each."""
+    from fempcb.boardthermal import ThermalAnalysis
+    lay = _poured(100e-3, 10e-3, parts=[("U1", (90e-3, 2e-3, 98e-3, 8e-3))])
+    th = ThermalAnalysis(lay, pitch=1e-3, h_top=0.0, h_bot=0.0, emissivity=0.0)
+    th.set_power("U1", 0.5)
+    th.add_edge_sink("left", 20.0, 0.3)
+    r = th.solve()
+    assert abs(r.t_min - 20.0 - 0.5 * 0.3 / 10e-3) < 0.3     # 15 K
+
+
+def test_copper_temperature_is_not_counted_twice_when_coupled():
+    """The same strip and current give the same end temperature whatever
+    copper temperature the DC analysis was started from."""
+    from fempcb.boardthermal import ThermalAnalysis, solve_board_electrothermal
+    from fempcb.layout import Layout, Pad, Polygon, StackLayer
+    from fempcb.pdn import DCAnalysis
+    ends = []
+    for start in (20.0, 80.0):
+        lay = Layout("s")
+        lay.stackup = [StackLayer("F.Cu", "copper", 35e-6), StackLayer("d", "dielectric", 1.5e-3),
+                       StackLayer("B.Cu", "copper", 35e-6)]
+        lay.outline = [np.array([[0, 0], [50e-3, 0], [50e-3, 20e-3], [0, 20e-3]], float)]
+        lay.polygons.append(Polygon("F.Cu", "V", np.array([[5e-3, 8e-3], [45e-3, 8e-3], [45e-3, 12e-3],
+                                                           [5e-3, 12e-3]], float)))
+        lay.pads += [Pad("V", ("F.Cu",), 6e-3, 10e-3, "rect", 2e-3, 4e-3, 0.0, 0.0, "J1", "1"),
+                     Pad("V", ("F.Cu",), 44e-3, 10e-3, "rect", 2e-3, 4e-3, 0.0, 0.0, "J2", "1")]
+        dc = DCAnalysis(lay, "V", pitch=0.5e-3, temperature=start)
+        dc.add_source("J1.1", 1.0)
+        dc.add_sink("J2.1", 11.0)
+        th = ThermalAnalysis(lay, pitch=1e-3, t_amb=25.0, h_top=10.0, h_bot=10.0, emissivity=0.0)
+        _, rt, _ = solve_board_electrothermal([dc], th)
+        ends.append(rt.t_max)
+    assert abs(ends[0] - ends[1]) < 0.2, ends
+
+
+def test_warm_up_time_is_measured_against_the_steady_value():
+    """Time to 90 % refers to the steady rise: a run that is too short does
+    not reach it, a long one gives about 2.3 time constants."""
+    from fempcb.boardthermal import ThermalAnalysis
+    lay = _poured(40e-3, 40e-3, parts=[("U1", (10e-3, 10e-3, 30e-3, 30e-3))])
+    th = ThermalAnalysis(lay, pitch=2e-3, h_top=10.0, h_bot=10.0, emissivity=0.0)
+    th.set_power("U1", 1.0)
+    steady = th.solve().t_max
+    tau = float(th._caps.sum()) / (20.0 * 40e-3 * 40e-3)
+    short = th.solve_transient(tau, steps=200)
+    assert short.time_to(0.9, final=steady) is None
+    long = th.solve_transient(6 * tau, steps=600)
+    assert abs(long.time_to(0.9, final=steady) / tau - 2.303) < 0.25
+
+
+def test_zero_thetas_are_refused_or_honoured():
+    from fempcb.boardthermal import ThermalAnalysis
+    from fempcb.validate import validate_project
+    with pytest.raises(ValueError):
+        validate_project({"board": "x.kicad_pcb", "thermal": {"h_top": 10, "components": [
+            {"ref": "U1", "power_w": 1, "theta_jb": 0}]}})
+    lay = _poured(40e-3, 40e-3, parts=[("U1", (15e-3, 15e-3, 25e-3, 25e-3))])
+    out = []
+    for sa in (0.0, 1e-6, None):
+        th = ThermalAnalysis(lay, pitch=2e-3, h_top=10.0, h_bot=10.0, emissivity=0.0)
+        th.set_power("U1", 0.5, theta_jb=12.0, theta_jc=3.0, theta_sa=sa)
+        out.append(th.solve().components[0].junction)
+    assert abs(out[0] - out[1]) < 0.01 and out[2] > out[0] + 1.0      # a perfect sink is not "no sink"
+
+
+def test_reports_say_which_way_a_limit_goes():
+    from fempcb.project import Check, ProjectResult, _check
+    from fempcb.report import junit_xml
+    res = ProjectResult("b", "b.kicad_pcb", None, {})
+    _check(res.checks, "tolerance", "yield", 97.3, 99.0, "%", lower=True)
+    _check(res.checks, "thermal", "hottest point", 80.0, 105.0, "C")
+    _check(res.checks, "rail V", "copper loss", 0.1, None, "W")
+    assert res.checks[0].bound == "min" and res.checks[0].as_dict()["bound"] == "min"
+    xml = junit_xml(res)
+    assert "under the minimum 99 %" in xml and "exceeds" not in xml
+    head = res.summary().splitlines()[0]
+    assert "1 of 2 limits met" in head and "1 values without a limit" in head

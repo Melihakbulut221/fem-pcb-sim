@@ -44,7 +44,7 @@ def _e(x):
     return html.escape(str(x))
 
 
-def _num(v, fmt="{:.3g}"):
+def _num(v, fmt="{:.4g}"):
     if v is None or (isinstance(v, float) and not np.isfinite(v)):
         return "–"
     return fmt.format(v)
@@ -60,7 +60,7 @@ def _checks_table(checks, group=False, numbers=None):
             + ("<th>where</th>" if group else "") + "<th>check</th><th class=n>value</th><th class=n>limit</th><th>note</th></tr>"]
     for c in checks:
         val = _num(c.value) + (f" {_e(c.unit)}" if c.value is not None else "")
-        lim = "" if c.limit is None else f"{c.limit:g} {_e(c.unit)}"
+        lim = "" if c.limit is None else f"{'&ge; ' if c.bound == 'min' else ''}{c.limit:g} {_e(c.unit)}"
         rows.append(f'<tr><td><span class="b {c.status}">{c.status.upper()}</span></td>'
                     + (f"<td class=n><b>{numbers.get(id(c), '')}</b></td>" if numbers else "")
                     + (f"<td>{_e(c.group)}</td>" if group else "") + f'<td>{_e(c.name)}</td>'
@@ -150,8 +150,13 @@ def html_report(result, figs=None):
         for k, v in r.source_voltage.items():
             p.append(f"<tr><td>source {_e(k)}</td><td class=n>{r.source_current[k]:.3f}</td>"
                      f"<td class=n>{v:.4f}</td><td></td><td></td></tr>")
+        ret = net.startswith("return of ") or r.v_nom == 0 or max(r.source_voltage.values(), default=1.0) == 0.0
         for k, (mean, vmin) in r.sink_voltage.items():
             d = r.v_max - vmin
+            if ret:                                  # a ground return: the loads sit above the 0 V reference
+                p.append(f"<tr><td>load {_e(k)}</td><td class=n>{r.sink_current[k]:.3f}</td>"
+                         f"<td class=n>{d:.4f}</td><td class=n>{d * 1e3:.2f}</td><td></td></tr>")
+                continue
             p.append(f"<tr><td>load {_e(k)}</td><td class=n>{r.sink_current[k]:.3f}</td><td class=n>{vmin:.4f}</td>"
                      f"<td class=n>{d * 1e3:.2f}</td><td class=n>{100 * d / r.v_nom:.3f}</td></tr>")
         p.append("</table>")
@@ -171,7 +176,7 @@ def html_report(result, figs=None):
         t = result.thermal
         p.append("<h2>Board temperature</h2><div class=card>")
         p.append(_checks_table([c for c in result.checks if c.group == "thermal"]))
-        p.append(f"<p class=mute>Heat in {t.power_in:.3f} W = convection {t.power_convected:.3f} W + radiation "
+        p.append(f"<p class=mute>Heat in {t.power_in:.3f} W = convection {t.power_convected + 0.0:.3f} W + radiation "
                  f"{t.power_radiated:.3f} W + chassis {t.power_to_sinks:.3f} W."
                  + (f" Copper loss and temperature solved together in {result.iterations} iterations."
                     if result.iterations > 1 else "") + "</p>")
@@ -272,12 +277,12 @@ def html_report(result, figs=None):
                  "cross-section, plus the via barrels between the layers it changes on.</p>")
         for g in result.timing:
             p.append(f"<h3>{_e(g.name)}</h3><table><tr><th>net</th><th>layers</th><th class=n>track (mm)</th>"
-                     "<th class=n>vias</th><th class=n>delay (ps)</th><th class=n>behind the slowest (ps)</th>"
+                     "<th class=n>vias</th><th class=n>delay (ps)</th><th class=n>against the slowest (ps)</th>"
                      "<th class=n>track to add (mm)</th></tr>")
             for n in g.nets[:40]:
                 p.append(f"<tr><td>{_e(n.net)}</td><td>{_e(', '.join(n.layers))}</td>"
                          f"<td class=n>{n.length * 1e3:.2f}</td><td class=n>{n.vias}</td>"
-                         f"<td class=n>{n.delay * 1e12:.1f}</td><td class=n>{-n.behind * 1e12:.1f}</td>"
+                         f"<td class=n>{n.delay * 1e12:.1f}</td><td class=n>{n.behind * 1e12 + 0.0:.1f}</td>"
                          f"<td class=n>{n.add_length * 1e3:.2f}</td></tr>")
             p.append("</table>")
         p.append("</div>")
@@ -394,8 +399,10 @@ def junit_xml(result):
         val = "n/a" if c.value is None else f"{c.value:.6g} {c.unit}"
         body = ""
         if c.status == "fail":
-            msg = f"{val} exceeds limit {c.limit:g} {c.unit}" if c.value is not None else c.detail
-            body = f"<failure message={quoteattr(msg)}>{escape(c.detail)}</failure>"
+            msg = (f"{val} is {'under the minimum' if c.bound == 'min' else 'over the limit'} "
+                   f"{c.limit:g} {c.unit}" if c.value is not None and c.limit is not None
+                   else c.detail or c.name)
+            body = f"<failure message={quoteattr(msg)}>{escape(c.detail or msg)}</failure>"
         elif c.status == "warn":
             body = f"<skipped message={quoteattr(c.detail or 'not evaluated')}/>"
         else:
@@ -405,7 +412,7 @@ def junit_xml(result):
     n_skip = sum(c.status == "warn" for c in result.checks)
     total = sum(result.timings.values())
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
-            f'<testsuite name={quoteattr("fempcb " + result.name)} tests="{len(result.checks)}" '
+            f'<testsuite name={quoteattr(result.name if result.name.lower().startswith("fempcb") else "fempcb " + result.name)} tests="{len(result.checks)}" '
             f'failures="{n_fail}" skipped="{n_skip}" time="{total:.2f}">\n' + "\n".join(cases) + "\n</testsuite>\n")
 
 
