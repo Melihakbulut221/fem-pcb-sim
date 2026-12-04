@@ -145,10 +145,10 @@ def build_xsection(layout, layer, width, ref_up, ref_down, n=1, gap=None, sigma=
     y_trace = y
     y = y_trace
     first = True
-    for th, er, td in above:
+    for idx, (th, er, td) in enumerate(above):
         # the resin of the layer above also fills the gaps beside the trace
         y0 = y if not first else y_trace
-        y1 = y_trace + t + sum(s[0] for s in above[:above.index((th, er, td)) + 1])
+        y1 = y_trace + t + sum(s[0] for s in above[:idx + 1])
         xs.add_dielectric(y0, y1, er, td)
         y = y1
         first = False
@@ -197,6 +197,7 @@ class ImpedanceScan:
         self.plane_fraction = plane_fraction
         self.refine = refine
         self.pitch = pitch
+        self.slot_length = 3e-3      # a shorter loss of the planes under a track is a slot, not a new reference
         self._cache = {}
 
     def _wanted(self, net):
@@ -264,35 +265,73 @@ class ImpedanceScan:
             if not self._wanted(t.net) or t.length < self.min_length or t.layer not in copper:
                 continue
             k = copper.index(t.layer)
-            pts = [(t.x0 + f * (t.x1 - t.x0), t.y0 + f * (t.y1 - t.y0)) for f in (0.15, 0.5, 0.85)]
-            mid = pts[1]
-
-            def find(step):
-                j = k + step
-                while 0 <= j < len(copper):
-                    if plane_at(copper[j], *mid) >= self.plane_fraction:
-                        return copper[j]
-                    j += step
-                return None
-
-            up, down = find(-1), find(+1)
-            if up is None and down is None:
-                segments.append(SegmentZ(t.net, t.layer, t.width, t.length, "none", np.nan, np.nan,
-                                         False, *mid))
-                continue
-            tl = self._solve(t.layer, t.width, up, down)
+            # The reference planes are looked up all along the track, and the track is cut
+            # where they change: a void under the middle or a plane that ends before the track
+            # does must not decide for the whole length.
             ns = max(3, int(np.ceil(t.length / self.pitch)) + 1)
             f = np.linspace(0.0, 1.0, ns)
             ii = np.clip(((t.x0 + f * (t.x1 - t.x0) - grid.x0) / grid.pitch).astype(int), 0, grid.nx - 1)
             jj = np.clip(((t.y0 + f * (t.y1 - t.y0) - grid.y0) / grid.pitch).astype(int), 0, grid.ny - 1)
-            miss = np.zeros(ns, bool)
-            for r in (up, down):
-                if r is not None:
-                    miss |= local[r][ii, jj] < 0.5
-            gap_len = float(miss.mean() * t.length) if miss.any() else 0.0
-            kind = "stripline" if (up and down) else "microstrip"
-            segments.append(SegmentZ(t.net, t.layer, t.width, t.length, kind, tl.z0, tl.eps_eff,
-                                     gap_len > 0, *mid, gap_len=gap_len, refs=(up, down)))
+
+            def nearest(step):
+                ref = np.full(ns, -1)
+                j = k + step
+                while 0 <= j < len(copper):
+                    hit = (ref < 0) & (cover[copper[j]][ii, jj] >= self.plane_fraction)
+                    ref[hit] = j
+                    j += step
+                return ref
+
+            ups, downs = nearest(-1), nearest(+1)
+            cuts = [0] + [q for q in range(1, ns) if ups[q] != ups[q - 1] or downs[q] != downs[q - 1]] + [ns]
+            edge = np.concatenate([[0.0], 0.5 * (f[1:] + f[:-1]), [1.0]])     # each sample owns a share
+            runs = [[a, b] for a, b in zip(cuts[:-1], cuts[1:])]
+            short = 2.0 * self.pitch / max(t.length, 1e-12)                  # raster noise at a plane edge
+            q = 0
+            while len(runs) > 1 and q < len(runs):
+                a, b = runs[q]
+                if edge[b] - edge[a] < short:
+                    if q > 0:
+                        runs[q - 1][1] = b
+                    else:
+                        runs[1][0] = a
+                    runs.pop(q)
+                else:
+                    q += 1
+            # A short interruption between two runs on the same planes (a slot under the track)
+            # is a gap in that reference, not a change of reference.
+            ref_of = lambda r: (ups[(r[0] + r[1] - 1) // 2], downs[(r[0] + r[1] - 1) // 2])
+            q = 1
+            while q < len(runs) - 1:
+                if ref_of(runs[q - 1]) == ref_of(runs[q + 1]) != ref_of(runs[q]) and \
+                        (edge[runs[q][1]] - edge[runs[q][0]]) * t.length < self.slot_length:
+                    keep = ref_of(runs[q - 1])
+                    ups[runs[q][0]:runs[q][1]], downs[runs[q][0]:runs[q][1]] = keep
+                    runs[q - 1][1] = runs[q + 1][1]
+                    del runs[q:q + 2]
+                else:
+                    q += 1
+            for a, b in runs:
+                c = (a + b - 1) // 2
+                up = copper[ups[c]] if ups[c] >= 0 else None
+                down = copper[downs[c]] if downs[c] >= 0 else None
+                fa, fb = edge[a], edge[b]
+                length = float((fb - fa) * t.length)
+                fm = 0.5 * (fa + fb)
+                mid = (t.x0 + fm * (t.x1 - t.x0), t.y0 + fm * (t.y1 - t.y0))
+                if up is None and down is None:
+                    segments.append(SegmentZ(t.net, t.layer, t.width, length, "none", np.nan, np.nan,
+                                             False, *mid))
+                    continue
+                tl = self._solve(t.layer, t.width, up, down)
+                miss = np.zeros(b - a, bool)
+                for r in (up, down):
+                    if r is not None:
+                        miss |= local[r][ii[a:b], jj[a:b]] < 0.5
+                gap_len = float(miss.mean() * length) if miss.any() else 0.0
+                kind = "stripline" if (up and down) else "microstrip"
+                segments.append(SegmentZ(t.net, t.layer, t.width, length, kind, tl.z0, tl.eps_eff,
+                                         gap_len > 0, *mid, gap_len=gap_len, refs=(up, down)))
 
         nets = {}
         c0 = 299792458.0
@@ -337,10 +376,14 @@ class ImpedanceScan:
             for s in sorted(a, key=lambda q: -q.length)[:6]:
                 if s.kind == "none":
                     continue
-                cands = [q for q in b if q.layer == s.layer and q.kind != "none"]
+                cands = [q for q in self.layout.tracks if q.net == d["n"] and q.layer == s.layer and q.length > 0]
                 if not cands:
                     continue
-                dist = [np.hypot(q.x - s.x, q.y - s.y) for q in cands]
+                dist = []                                    # from the middle of this run to the partner's copper
+                for q in cands:
+                    dx, dy = q.x1 - q.x0, q.y1 - q.y0
+                    u = min(1.0, max(0.0, ((s.x - q.x0) * dx + (s.y - q.y0) * dy) / (dx * dx + dy * dy)))
+                    dist.append(np.hypot(q.x0 + u * dx - s.x, q.y0 + u * dy - s.y))
                 j = int(np.argmin(dist))
                 gap = dist[j] - 0.5 * (s.width + cands[j].width)
                 if gap > 0 and gap < 6 * s.width and (best is None or s.length > best[0].length):

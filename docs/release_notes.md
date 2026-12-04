@@ -12,13 +12,30 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.10.3-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.3-py3-none-any.whl matplotlib` |
+| `fempcb-0.10.4-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.4-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
 
-**New in 0.10.3**
+**New in 0.10.4**
+
+Impedance scan, found by checking it against closed forms:
+
+- A stack with equal dielectric sheets above a track (every evenly spaced board) lost all but the first sheet to air: Z0 came out about 5 % high and the delay about 5 % short on such inner layers. Fixed; a stripline in a uniform stack now has the dielectric's own permittivity
+- The gap of a pair is measured to the partner's copper, not between segment midpoints: a partner that is shorter or drawn in more pieces no longer reads as a wider pair or as no pair
+- A track is cut where its reference planes change. A void under the middle of a track is that length without reference, not the whole track; a plane that ends before the track does is found. A short interruption (under 3 mm) between two runs on the same plane stays a gap in that plane
+
+KiCad reader, checked against KiCad's own Gerber output of hand-made boards:
+
+- Tracks and shapes with a solder-mask opening (KiCad 9 and later write `layers` for them) no longer stop the reading
+- Board outlines with bezier curves and with arcs inside footprints; a drawing on Edge.Cuts that does not close is reported instead of silently dropped
+- Pad copper offset from its hole, custom pads made of circles, lines, rectangles and arcs, the stroke width of filled shapes, dielectrics made of several sheets, `F&B.Cu` on through-hole pads, full-radius rounded pads
+- Warnings for zones that are not filled (one by one), text on copper, pads and vias with other sizes on inner layers; KiCad 5 files are named as such
+
+Also: every other comparison of this round agreed (via barrels, current sharing, current density, temperature coefficient, power balance, microstrip and stripline against Hammerstad-Jensen and Wheeler, pair impedance against Cohn, synthesis, tolerance, crosstalk coefficients, line loss, mismatch ripple, mixed-mode conversion).
+
+**In 0.10.3**
 
 - Thermal: the radiation solve no longer drifts away on hot boards. Above about 180 °C in still air, or about 105 °C with radiation as the only cooling (vacuum, conduction-cooled cards), earlier versions could report a temperature far too low. It now meets the energy balance within 1 % in those cases and warns if it ever stops short of convergence. Found by checking the solvers against closed-form results; the other eight comparisons (IPC-2221B table, capacitor mounting inductance, plane cavity, eye diagram, delay, return vias, convection, cooling suggestion, drop with return) agreed
 - Places in the report and the JSON output are printed as the KiCad editor counts them (y downwards) for KiCad boards

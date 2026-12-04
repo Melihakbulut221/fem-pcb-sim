@@ -1569,3 +1569,53 @@ def test_radiation_of_a_hot_board_meets_the_energy_balance():
         want = brentq(lambda t: h * area * (t - 298.15) + e * sb * area * (t**4 - 298.15**4) - power, 298, 2000) - 273.15
         mean = float(np.mean([np.nanmean(v) for v in r.temperature.values()]))
         assert abs(mean - want) < 0.01 * (want - 25.0) and not r.warnings
+
+
+def _scan_board(tracks, planes, n_layers=4, d=0.1e-3, er=4.3):
+    lay = Layout("z")
+    names = ["F.Cu"] + [f"In{k}.Cu" for k in range(1, n_layers - 1)] + ["B.Cu"]
+    for k, nm in enumerate(names):
+        lay.stackup.append(StackLayer(nm, "copper", 35e-6))
+        if k < n_layers - 1:
+            lay.stackup.append(StackLayer(f"d{k}", "dielectric", d, er, 0.02))
+    box = np.array([[0, 0], [80, 0], [80, 20], [0, 20]]) * 1e-3
+    lay.outline = [box]
+    for nm, shape, holes in planes:
+        lay.polygons.append(Polygon(nm, "GND", box if shape is None else np.array(shape) * 1e-3,
+                                    holes=[np.array(h) * 1e-3 for h in holes]))
+    for nm, net, x0, x1, y, w in tracks:
+        lay.tracks.append(Track(nm, net, x0 * 1e-3, y * 1e-3, x1 * 1e-3, y * 1e-3, w * 1e-3))
+    return lay
+
+
+def test_scan_fills_equal_dielectric_sheets_above_a_track():
+    """Two sheets of the same thickness and material above the track are both there."""
+    from fempcb.zscan import ImpedanceScan
+    lay = _scan_board([("In2.Cu", "S", 10, 70, 10, 0.1)], [("F.Cu", None, []), ("B.Cu", None, [])])
+    seg = [s for s in ImpedanceScan(lay, nets=["S"]).run().segments if s.net == "S"][0]
+    assert seg.kind == "stripline" and abs(seg.eps_eff - 4.3) < 0.02      # was 3.9: the far sheet was air
+
+
+def test_scan_pair_gap_is_measured_to_the_partner_copper():
+    from fempcb.zscan import ImpedanceScan
+    same = _scan_board([("F.Cu", "D_P", 10, 70, 10.0, 0.15), ("F.Cu", "D_N", 10, 70, 10.3, 0.15)],
+                       [("In1.Cu", None, [])])
+    short = _scan_board([("F.Cu", "D_P", 10, 70, 10.0, 0.15), ("F.Cu", "D_N", 10, 40, 10.3, 0.15),
+                         ("F.Cu", "D_N", 40, 64, 10.3, 0.15)], [("In1.Cu", None, [])])
+    za = ImpedanceScan(same, nets=["D_*"]).run().nets["D_P"].z_diff
+    zb = ImpedanceScan(short, nets=["D_*"]).run().nets["D_P"].z_diff
+    assert za and zb and abs(za - zb) < 0.01 * za            # a shorter or split partner is the same pair
+
+
+def test_scan_cuts_a_track_where_its_reference_changes():
+    from fempcb.zscan import ImpedanceScan
+    void = [[35, 5], [45, 5], [45, 15], [35, 15]]
+    lay = _scan_board([("F.Cu", "S", 20, 60, 10, 0.2)], [("B.Cu", None, [void])], n_layers=2, d=0.2e-3)
+    r = ImpedanceScan(lay, nets=["S"]).run()
+    none = sum(s.length for s in r.segments if s.kind == "none")
+    assert abs(none - 10e-3) < 1.5e-3                        # the void (to the raster), not the whole 40 mm
+    assert abs(sum(s.length for s in r.segments) - 40e-3) < 1e-6
+    ends = _scan_board([("F.Cu", "S", 20, 55, 10, 0.2)], [("B.Cu", [[0, 0], [40, 0], [40, 20], [0, 20]], [])],
+                       n_layers=2, d=0.2e-3)
+    r = ImpedanceScan(ends, nets=["S"]).run()
+    assert abs(sum(s.length for s in r.segments if s.kind == "none") - 15e-3) < 1.5e-3

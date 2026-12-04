@@ -82,11 +82,11 @@ fempcb demo board: FAIL (28 of 37 checks pass)
     [PASS] junction of U2: 92.3 C (limit 105 C) - 1.2 W, board under it 83.1 C
     [PASS] junction of U3: 87.74 C (limit 105 C) - 0.4 W, board under it 79.7 C
   impedance
-    [PASS] USB_N differential, target 90 ohm: 4.214 % off (limit 10 % off) - Zdiff 93.8 ohm with USB_P
-    [PASS] USB_P differential, target 90 ohm: 4.214 % off (limit 10 % off) - Zdiff 93.8 ohm with USB_N
+    [PASS] USB_N differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_P
+    [PASS] USB_P differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_N
     [PASS] CLK, target 50 ohm: 1.7 % off (limit 10 % off) - Z0 49.2 .. 49.2 ohm over 69.8 mm
     [FAIL] CLK length over a plane gap: 2.452 mm (limit 0 mm)
-    [FAIL] USB_P manufacturing yield: 95.47 % (limit 99 %) - 3-sigma range 85.2 .. 102.8 ohm on F.Cu
+    [FAIL] USB_P manufacturing yield: 97.33 % (limit 99 %) - 3-sigma range 84.3 .. 102.0 ohm on F.Cu
   channel CLK
     [PASS] insertion loss up to 3 GHz: 0.8477 dB (limit 1.5 dB) - U2.6 to U3.3, 69.8 mm
     [PASS] return loss up to 3 GHz: 39.46 dB (limit 15 dB)
@@ -261,7 +261,7 @@ position.
 
 ## Validation
 
-`pytest` runs 112 tests. Those with a closed-form reference:
+`pytest` runs 115 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -324,6 +324,10 @@ repository yet.
 - A decoupling capacitor joins the plane model at one cell, so the spreading
   inductance of the plane around it depends a little on the raster (small for
   thin plane dielectrics, larger for a 1 mm core).
+- A via stub resonates in the mean permittivity of the board, not in that of its own
+  layers, and has no pad capacitance: on a mixed stackup the notch can be 10 % off.
+- With a source `r_series`, the drop is counted from the source pad, after that
+  resistance.
 - Conductors are rectangles; the etch angle is not modelled.
 
 ## Status

@@ -367,6 +367,6 @@ def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=Non
     s = np.empty((len(freqs), 2, 2), complex)
     s[:, 0, 0] = (A + B / z_ref - C * z_ref - D) / den
     s[:, 1, 0] = 2.0 / den
-    s[:, 0, 1] = 2.0 * (A * D - B * C) / den
+    s[:, 0, 1] = s[:, 1, 0]                                  # a passive route is reciprocal (AD - BC = 1)
     s[:, 1, 1] = (-A + B / z_ref - C * z_ref + D) / den
     return NetPathResult(net, start, end, freqs, s, sections, length, delay, z_ref, warnings, stubs)
