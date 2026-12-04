@@ -26,7 +26,8 @@
           "pads": "U3",
           "current": 1.0
         }
-      ]
+      ],
+      "return": "GND"
     },
     {
       "net": "+5V",

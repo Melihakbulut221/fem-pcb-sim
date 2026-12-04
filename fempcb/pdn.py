@@ -54,6 +54,12 @@ class DCNetResult:
     power_vias: float
     warnings: list
     open_sinks: list = field(default_factory=list)   # loads with no copper path to a source
+    nominal: float = None                      # voltage the drop is rated against (return paths: the rail's)
+    return_of: str = None                      # set when this is the ground return of a rail
+
+    @property
+    def v_nom(self):
+        return self.nominal or self.v_max
 
     @property
     def v_max(self):
@@ -109,7 +115,8 @@ class DCNetResult:
         for k, (mean, low) in self.sink_voltage.items():
             drop = self.v_max - low
             out.append(f"  sink   {k}: {self.sink_current[k]:.3f} A at {low:.4f} V "
-                       f"(drop {drop * 1e3:.1f} mV, {100 * drop / self.v_max:.2f} %)")
+                       f"(drop {drop * 1e3:.1f} mV"
+                       + (f", {100 * drop / self.v_nom:.2f} %)" if self.v_nom else ")"))
         out.append(f"  copper loss {self.power * 1e3:.1f} mW, of which vias {self.power_vias * 1e3:.1f} mW")
         out.append(f"  peak current density {self.j_max * 1e-6:.1f} A/mm2 (1 mm average), "
                    f"busiest via {self.via_max:.2f} A ({len(self.vias)} vias and plated holes)")

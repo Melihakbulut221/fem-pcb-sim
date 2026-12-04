@@ -76,12 +76,11 @@ def figures(result):
         return {}
     lay = result.layout
     out = {"layers": viz.fig_layers(lay)}
-    for rail in result.project.get("rails") or []:
-        r = result.dc.get(rail["net"])
+    for label, r in result.dc.items():
         if r is None:
             continue
-        refs = sorted({s["pads"].split(".")[0] for s in (rail.get("sources") or []) + (rail.get("sinks") or [])})
-        out[f"dc_{rail['net']}"] = viz.fig_dc(r, lay, refs)
+        refs = sorted(getattr(r, "refs", None) or [])
+        out[f"dc_{label}"] = viz.fig_dc(r, lay, refs)
     if result.thermal is not None:
         out["thermal"] = viz.fig_thermal(result.thermal, lay)
     if result.zscan is not None and result.zscan.segments:
@@ -129,9 +128,7 @@ def html_report(result, figs=None):
         if c.group not in groups:
             groups.append(c.group)
 
-    for rail in result.project.get("rails") or []:
-        net = rail["net"]
-        r = result.dc.get(net)
+    for net, r in result.dc.items():
         if r is None:
             continue
         p.append(f"<h2>Rail {_e(net)}: DC drop</h2><div class=card>")
@@ -144,7 +141,7 @@ def html_report(result, figs=None):
         for k, (mean, vmin) in r.sink_voltage.items():
             d = r.v_max - vmin
             p.append(f"<tr><td>load {_e(k)}</td><td class=n>{r.sink_current[k]:.3f}</td><td class=n>{vmin:.4f}</td>"
-                     f"<td class=n>{d * 1e3:.2f}</td><td class=n>{100 * d / r.v_max:.3f}</td></tr>")
+                     f"<td class=n>{d * 1e3:.2f}</td><td class=n>{100 * d / r.v_nom:.3f}</td></tr>")
         p.append("</table>")
         if r.vias:
             p.append("<h3>Busiest vias and plated holes</h3><table><tr><th>kind</th><th class=n>x (mm)</th>"

@@ -70,7 +70,7 @@ def demo_board():
     # vias that tie the top 3.3 V shape to the inner pour, and ground stitching
     for x in (20, 22, 34, 36, 40, 42, 50, 52, 54):
         lay.vias.append(Via("+3V3", x * MM, 32 * MM, 0.6e-3, 0.3e-3, ("F.Cu", "In2.Cu")))
-    for x, y in ((4, 26), (14, 25), (38, 27.5), (52, 28), (6, 8)):
+    for x, y in ((4, 28), (14, 26.8), (37.2, 29), (38.8, 29), (52, 29.5), (6, 9)):     # in the ground pads
         lay.vias.append(Via("GND", x * MM, y * MM, 0.6e-3, 0.3e-3, ("F.Cu", "B.Cu")))
 
     # USB pair: 0.16 mm tracks, 0.13 mm gap, over the In1 ground plane

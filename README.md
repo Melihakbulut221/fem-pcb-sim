@@ -5,7 +5,7 @@ comes in and where it goes, and get one report that answers:
 
 | Question | What is solved | What you get |
 |---|---|---|
-| Does each rail arrive with enough voltage? | DC conduction on every copper layer of the net, layers joined by the via barrels | drop at each load, current density map, current in every via, copper loss |
+| Does each rail arrive with enough voltage? | DC conduction on every copper layer of the net, layers joined by the via barrels; the ground return on request | drop at each load, current density map, current in every via, copper loss |
 | How hot does the board get? | layered heat conduction through the real copper of each layer, convection, radiation, chassis contacts | temperature maps, junction temperatures; copper loss and temperature solved together |
 | Are the tracks the impedance they should be? | 2-D field solve of the cross-section each track really has, from the board's own stackup | Z0 / Zdiff per net, delay, length with no reference plane, length over a plane split |
 | Will the impedance survive manufacturing? | response to etch, dielectric, permittivity and copper tolerances | 3-sigma range and yield |
@@ -56,19 +56,22 @@ fempcb demo .
 fempcb run demo.fempcb.json --open
 ```
 
-The demo is a 60 × 40 mm four-layer board with five faults planted in it. The
+The demo is a 60 × 40 mm four-layer board with six faults planted in it. The
 report finds them:
 
 ```text
-fempcb demo board: FAIL (15 of 21 checks pass)
+fempcb demo board: FAIL (18 of 26 checks pass)
   rail +3V3
     [PASS] voltage drop at U3: 0.1722 % (limit 3 %) - 5.7 mV of 3.3 V
     [FAIL] current density: 25.41 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.7x the copper cross-section
     [FAIL] via current: 1.172 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 2 barrels over the limit, add about 1 vias beside them
+  rail GND (return of +3V3)
+    [PASS] supply plus return drop at U3: 0.2727 % (limit 3 %) - 9.0 mV of 3.3 V
+    [FAIL] via current: 3 A (limit 1 A) - via at (14.0, 26.8) mm, drill 0.30 mm; 3 barrels over the limit, add about 3 vias beside them
   thermal
-    [PASS] hottest point of the board: 86.1 C (limit 100 C) - ambient 40 C
-    [PASS] junction of U2: 93.4 C (limit 105 C) - 1.2 W, board under it 84.2 C
-    [INFO] time to 90 % of the warm-up: 197.1 s - board reaches 86.1 C after 900 s (steady 86.1 C)
+    [PASS] hottest point of the board: 85.95 C (limit 100 C) - ambient 40 C
+    [PASS] junction of U2: 93.24 C (limit 105 C) - 1.2 W, board under it 84.0 C
+    [INFO] time to 90 % of the warm-up: 197.5 s - board reaches 85.9 C after 900 s (steady 86.0 C)
   impedance
     [PASS] USB_P differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_N
     [FAIL] CLK length over a plane gap: 2.452 mm (limit 0 mm)
@@ -213,7 +216,7 @@ position.
 
 ## Validation
 
-`pytest` runs 80 tests. Those with a closed-form reference:
+`pytest` runs 81 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -262,7 +265,7 @@ repository yet.
 
 ## Status
 
-Version 0.2. Written and tested on macOS and in CI on Linux, Windows and
+Version 0.3. Written and tested on macOS and in CI on Linux, Windows and
 macOS. What has *not* been verified yet: real Altium Designer files (see
 above), the KiCad plugin inside a running KiCad, any comparison with
 measurement. The numbers are first-pass engineering estimates of the kind a

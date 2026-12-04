@@ -32,6 +32,7 @@ load draws its current equally through its pads.
 { "net": "+3V3",
   "sources": [ { "pads": "U3.2", "voltage": 3.3, "r_series": 0.0 } ],
   "sinks":   [ { "pads": "U1", "current": 1.2 }, { "pads": "U7.4", "current": 0.3, "name": "radio" } ],
+  "return":  "GND",
   "limits":  { "drop_mv": 50 } }
 ```
 
@@ -41,9 +42,14 @@ current density averaged over 1 mm (`current_density_a_mm2`), and the largest
 current in one via or plated hole (`via_current_a`). `limits` inside a rail
 override the project's for that rail.
 
-For the return path, add the ground net as a rail of its own with the roles
-swapped: the loads are sources of current into ground, so put the regulator's
-ground pad as the source at 0 V and the loads' ground pads as sinks.
+Add `"return": "GND"` (or `true` for the board's ground net) to a rail and the
+return path is solved as well: the same currents flow back through the ground
+copper from the ground pads of the loads to the ground pads of the source
+part. The report then has a second block, `GND (return of +3V3)`, with the
+ground rise at each load, the sum of supply and return drop against the drop
+limit, and the current density and via currents of the ground side. Each
+rail's return is solved on its own; where the returns of several rails share
+a neck, their current densities add.
 
 ## `thermal`
 

@@ -249,6 +249,34 @@ def test_unconnected_load_is_reported_not_fatal():
     assert ("rail V", "connection of X") in {(c.group, c.name) for c in res.failed}
 
 
+def test_return_path_doubles_the_drop_of_a_symmetric_pair():
+    length, width = 40.0, 2.0
+    lay = strip_board(length, width)
+    lay.polygons[0] = Polygon("F.Cu", "V", rect(0, 1, length, 1 + width))
+    lay.polygons.append(Polygon("F.Cu", "GND", rect(0, -1 - width, length, -1)))
+    for p in lay.pads:
+        p.y, p.h = (1 + width / 2) * MM, width * MM
+    for ref, x in (("A", 0.25), ("B", length - 0.25)):
+        p = Pad("GND", ("F.Cu",), x * MM, -(1 + width / 2) * MM, "rect", 0.5 * MM, width * MM, 0.0, 0.0, ref, "2")
+        lay.components[ref].pads.append(p)
+        lay.pads.append(p)
+    rail = {"net": "V", "sources": [{"pads": "A", "voltage": 1.0}], "sinks": [{"pads": "B", "current": 2.0}],
+            "return": True}
+    res = run_project({"board": "x", "pitch_mm": 0.25, "rails": [rail]}, layout=lay)
+    one_way = 2.0 * 1.724e-8 * (length - 0.5) * MM / (width * MM * 35e-6)
+    sup, ret = res.dc["V"], res.dc["GND (return of V)"]
+    assert ret.return_of == "V" and ret.nominal == 1.0
+    assert sup.v_max - sup.sink_voltage["B"][1] == pytest.approx(one_way, rel=0.04)
+    assert ret.v_max - ret.sink_voltage["B"][1] == pytest.approx(one_way, rel=0.04)
+    loop = [c for c in res.checks if c.name == "supply plus return drop at B" and c.unit == "%"][0]
+    assert loop.value == pytest.approx(100 * 2 * one_way, rel=0.04)
+    assert "return of V" in html_report(res, {})
+    # a part without a ground pad: the return is left out with a warning
+    lay.pads.remove(lay.components["B"].pads.pop())
+    res = run_project({"board": "x", "pitch_mm": 0.25, "rails": [rail]}, layout=lay)
+    assert set(res.dc) == {"V"} and any("no pad on GND" in w for w in res.warnings)
+
+
 def test_sink_on_other_net_is_refused(demo):
     an = DCAnalysis(demo, "+3V3")
     with pytest.raises(KeyError):
@@ -412,7 +440,7 @@ def test_demo_project_finds_the_planted_faults(demo_result):
     assert status[("thermal", "hottest point of the board")] == "pass"
     assert not r.passed and r.iterations >= 2
     assert r.transient is not None and abs(r.transient.t_max - r.thermal.t_max) < 3.0
-    assert set(r.dc) == {"+3V3", "+5V"} and "+3V3" in r.pdn and "USB_P" in r.tolerance
+    assert set(r.dc) == {"+3V3", "+5V", "GND (return of +3V3)"} and "+3V3" in r.pdn and "USB_P" in r.tolerance
     assert status[("channel CLK", "insertion loss up to 3 GHz")] == "pass"
 
 

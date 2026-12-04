@@ -143,6 +143,7 @@ class ProjectResult:
         for net, r in self.dc.items():
             x = r.j_max_location()
             d["rails"][net] = {
+                "net": r.net, "return_of": r.return_of,
                 "source_voltage_v": r.source_voltage, "source_current_a": r.source_current,
                 "sinks": {k: {"current_a": r.sink_current[k], "voltage_mean_v": v[0],
                               "voltage_min_v": v[1], "drop_mv": (r.v_max - v[1]) * 1e3}
@@ -208,6 +209,51 @@ def _check(checks, group, name, value, limit, unit, detail="", lower=False):
     return status
 
 
+def _with_returns(rails, layout, warnings):
+    """The rails of a project, each followed by its ground return when it
+    asks for one with ``"return": "GND"`` (or ``true`` for the board's ground
+    net).  The return is solved on the ground net with the roles swapped: the
+    ground pads of the loads feed the current in, those of the source part
+    are the 0 V reference."""
+    from .planepair import ground_net
+    out = []
+    for rail in rails:
+        out.append(rail)
+        ret = rail.get("return")
+        if not ret:
+            continue
+        gnd = ret if isinstance(ret, str) else ground_net(layout)
+        label = f"{gnd} (return of {rail['net']})"
+
+        def gpads(spec):
+            ref = spec.split(".")[0]
+            try:
+                layout.find_pads(ref, gnd)
+            except KeyError:
+                return None
+            return ref
+        sources, sinks = [], []
+        for s in rail.get("sources") or []:
+            ref = gpads(s["pads"])
+            if ref and ref not in [q["pads"] for q in sources]:
+                sources.append({"pads": ref, "voltage": 0.0, "name": s.get("name") or s["pads"]})
+        for s in rail.get("sinks") or []:
+            ref = gpads(s["pads"])
+            if ref:
+                sinks.append({"pads": ref, "current": s["current"], "name": s.get("name") or s["pads"]})
+            else:
+                warnings.append(f"{label}: {s['pads'].split('.')[0]} has no pad on {gnd}, its return is left out")
+        if not sources or not sinks:
+            warnings.append(f"{label}: not run, the source or the loads have no pad on {gnd}")
+            continue
+        out.append({"net": gnd, "_label": label, "_return_of": rail["net"],
+                    "_nominal": max(s["voltage"] for s in rail["sources"]),
+                    "sources": sources, "sinks": sinks, "limits": rail.get("limits"),
+                    "plating_um": rail.get("plating_um", 25.0),
+                    **({"copper_temp_c": rail["copper_temp_c"]} if "copper_temp_c" in rail else {})})
+    return out
+
+
 def run_project(proj, layout=None, progress=None):
     """Run every analysis of a project (a dict or the path of a JSON file)."""
     if isinstance(proj, (str, os.PathLike)):
@@ -229,7 +275,7 @@ def run_project(proj, layout=None, progress=None):
     # ---- rails
     t0 = time.time()
     analyses = []
-    for rail in proj.get("rails") or []:
+    for rail in _with_returns(proj.get("rails") or [], layout, res.warnings):
         a = DCAnalysis(layout, rail["net"], pitch=pitch,
                        plating=rail.get("plating_um", 25.0) * 1e-6,
                        temperature=rail.get("copper_temp_c", proj.get("copper_temp_c", 20.0)))
@@ -281,19 +327,35 @@ def run_project(proj, layout=None, progress=None):
     res.timings["dc+thermal"] = time.time() - t0
 
     for (rail, a), r in zip(analyses, dcs):
-        res.dc[rail["net"]] = r
+        label = rail.get("_label", rail["net"])
+        res.dc[label] = r
+        r.refs = sorted({q["pads"].split(".")[0] for q in (rail.get("sources") or []) + (rail.get("sinks") or [])})
+        r.nominal, r.return_of = rail.get("_nominal"), rail.get("_return_of")
         lim = _limits(proj, rail.get("limits"))
-        g = f"rail {rail['net']}"
+        g = f"rail {label}"
         for name in r.open_sinks:
             res.checks.append(Check(g, f"connection of {name}", None, None, "", "fail",
                                     "no copper path from the source to this load"))
         name, vmin = r.worst_sink
         drop = r.v_max - vmin
-        if name is not None:
+        if name is not None and r.return_of:
+            # the loop drop is what the load sees: supply side plus ground side
+            sup = res.dc[r.return_of]
+            loop = {k: (sup.v_max - sup.sink_voltage[k][1]) + (r.v_max - v[1])
+                    for k, v in r.sink_voltage.items() if k in sup.sink_voltage}
+            res.checks.append(Check(g, f"ground rise at {name}", float(drop * 1e3), None, "mV", "info",
+                                    "ground at the load against ground at the source"))
+            if loop:
+                k = max(loop, key=loop.get)
+                _check(res.checks, g, f"supply plus return drop at {k}", 100 * loop[k] / r.v_nom,
+                       lim["drop_percent"], "%", f"{loop[k] * 1e3:.1f} mV of {r.v_nom:g} V")
+                if lim["drop_mv"] is not None:
+                    _check(res.checks, g, f"supply plus return drop at {k}", loop[k] * 1e3, lim["drop_mv"], "mV")
+        elif name is not None:
             _check(res.checks, g, f"voltage drop at {name}", 100 * drop / r.v_max, lim["drop_percent"], "%",
                    f"{drop * 1e3:.1f} mV of {r.v_max:g} V")
-        if name is not None and lim["drop_mv"] is not None:
-            _check(res.checks, g, f"voltage drop at {name}", drop * 1e3, lim["drop_mv"], "mV")
+            if lim["drop_mv"] is not None:
+                _check(res.checks, g, f"voltage drop at {name}", drop * 1e3, lim["drop_mv"], "mV")
         jm, layer, x, y = r.j_max_location()
         st = _check(res.checks, g, "current density", jm * 1e-6, lim["current_density_a_mm2"], "A/mm2",
                     f"on {layer} at ({x / MM:.1f}, {y / MM:.1f}) mm")
@@ -309,7 +371,7 @@ def run_project(proj, layout=None, progress=None):
                 extra = int(np.ceil(sum(q.current for q in over) / lim["via_current_a"])) - len(over)
                 res.checks[-1].detail += f"; {len(over)} barrels over the limit, add about {max(extra, 1)} vias beside them"
         _check(res.checks, g, "copper loss", r.power, None, "W")
-        res.warnings += [f"{rail['net']}: {w}" for w in r.warnings]
+        res.warnings += [f"{label}: {w}" for w in r.warnings]
 
     if res.thermal is not None:
         lim = _limits(proj, (tp or {}).get("limits"))
