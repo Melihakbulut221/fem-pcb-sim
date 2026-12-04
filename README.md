@@ -1,6 +1,6 @@
 # fempcb — finite-element checks for a routed PCB
 
-Open a board from **KiCad, Altium, ODB++, IPC-2581 or HyperLynx**, say where the power
+Open a board from **KiCad, Altium, ODB++, IPC-2581, Gerber X2 or HyperLynx**, say where the power
 comes in and where it goes, and get one report that answers:
 
 | Question | What is solved | What you get |
@@ -193,6 +193,7 @@ follow the same pattern.
 | KiCad `.kicad_pcb` | yes | | versions 6 to 10; zones are read as filled, so refill before saving |
 | IPC-2581 `.xml` / `.cvg` | yes | | revisions A to C; the neutral route out of Allegro, OrCAD, Xpedition, PADS, Altium |
 | ODB++ job: `.zip`, `.tgz` or folder | yes | | matrix, stackup attributes, copper features with standard symbols, nets from `eda/data`, components and pins, profile; `.Z`-compressed files inside; negative plane layers are read as solid copper. The fabrication export of Altium, Allegro, Xpedition, PADS and KiCad |
+| Gerber X2 with Excellon drills: folder, `.zip`, `.gbrjob` or one file of the set | yes | | needs the X2 net attributes (KiCad writes them by default; in other tools tick "netlist attributes" or "X2"). Layers from `TF.FileFunction`, stackup from the `.gbrjob` job file when there is one, parts rebuilt from the pin attributes of the pads. Clear polarity, step-and-repeat and block apertures are left out with a warning |
 | Altium `.PcbDoc` | yes | yes | binary and ASCII; tracks, arcs, pads, vias, fills, regions, polygons, stackup. Plane layers are read as solid copper |
 | HyperLynx `.hyp` | yes | yes | the BoardSim format most tools can export |
 
@@ -204,7 +205,11 @@ the same copper area per layer within 1.5 %. For ODB++ all 24 boards at hand
 were exported by KiCad 10 and read back: the same nets, tracks, vias, pads and
 components as the KiCad file, copper area per layer within 0.4 %, and the
 same DC drop on a rail within 6 %. ODB++ jobs written by other tools have not
-been tried. **The Altium
+been tried. The same 24 boards were plotted as Gerber X2 with drill files by
+KiCad 10 and read back: the same nets, tracks and stackup, copper area per
+layer within 1.5 %, the DC drop of a rail within 6 % (parts without copper
+pads are not in a Gerber set, and two vias stacked on one spot come back as
+one). Gerber files of other tools have not been tried either. **The Altium
 reader has only been exercised on files written by this project's own writer,
 from the published record layout, not yet on a board saved by Altium
 Designer.** If a real `.PcbDoc` reads wrongly, please open an issue with the
@@ -249,7 +254,7 @@ position.
 
 ## Validation
 
-`pytest` runs 94 tests. Those with a closed-form reference:
+`pytest` runs 96 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|

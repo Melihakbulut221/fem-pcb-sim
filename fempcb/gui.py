@@ -44,7 +44,7 @@ background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8p
 <header><b>fempcb</b><span>finite-element PCB checks · v__VERSION__ · runs on this computer only</span></header>
 <div id=wrap><div id=left>
 <h3>1 · Board</h3>
-<div id=drop>Drop a board file here<br><span class=mute>.kicad_pcb · .PcbDoc · ODB++ .zip/.tgz · IPC-2581 .xml · .hyp</span><br>
+<div id=drop>Drop a board file here<br><span class=mute>.kicad_pcb · .PcbDoc · ODB++ .zip/.tgz · Gerber X2 .zip · IPC-2581 .xml · .hyp</span><br>
 <input type=file id=file style="margin-top:8px"></div>
 <div class=row><input type=text id=path placeholder="or a path on this computer"><button id=openb style="flex:0">Open</button></div>
 <div id=info hidden></div>
@@ -66,7 +66,7 @@ taken from the board: put in your real voltages, currents and powers.</div>
 <button id=dl disabled>Save report</button></div>
 <div id=status class=mute></div>
 </div><div id=right><div id=welcome><h2>Check a board in three steps</h2>
-<p>1. Open a KiCad, Altium, ODB++, IPC-2581 or HyperLynx board.<br>2. Edit the project on the left: which pads feed each
+<p>1. Open a KiCad, Altium, ODB++, IPC-2581, Gerber X2 (zip) or HyperLynx board.<br>2. Edit the project on the left: which pads feed each
 rail and which draw from it, how much the parts dissipate, which nets have an impedance target.<br>
 3. Run. The report shows voltage drop, current density and via current against limits, the board temperature,
 track impedance with reference-plane gaps, crosstalk between neighbouring tracks, and plane impedance.</p>

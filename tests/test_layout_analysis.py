@@ -918,3 +918,209 @@ def test_eye_of_a_routed_net_in_a_project(tmp_path):
                 "--eye", str(png)]) == 0
     assert png.stat().st_size > 5000
     assert cli(["match", board, "--nets", "USB_*", "--max-skew", "5"]) == 0
+
+
+_GBR_TOP = """%TF.GenerationSoftware,test*%
+%TF.FileFunction,Copper,L1,Top*%
+%FSLAX46Y46*%
+%MOMM*%
+%LPD*%
+G01*
+%AMRoundRect*
+0 Rectangle with rounded corners*
+4,1,4,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,0*
+1,1,$1+$1,$2,$3*
+1,1,$1+$1,$4,$5*
+1,1,$1+$1,$6,$7*
+1,1,$1+$1,$8,$9*
+20,1,$1+$1,$2,$3,$4,$5,0*
+20,1,$1+$1,$4,$5,$6,$7,0*
+20,1,$1+$1,$6,$7,$8,$9,0*
+20,1,$1+$1,$8,$9,$2,$3,0*%
+%TA.AperFunction,SMDPad,CuDef*%
+%ADD10RoundRect,0.100000X0.400000X-0.300000X0.400000X0.300000X-0.400000X0.300000X-0.400000X-0.300000X0*%
+%TD*%
+%TA.AperFunction,ComponentPad*%
+%ADD11C,1.600000*%
+%TD*%
+%TA.AperFunction,ViaPad*%
+%ADD12C,0.600000*%
+%TD*%
+%TA.AperFunction,Conductor*%
+%ADD13C,0.250000*%
+%TD*%
+D10*
+%TO.P,U1,1*%
+%TO.N,VCC*%
+X5000000Y-5000000D03*
+%TO.P,U1,2*%
+%TO.N,GND*%
+X7000000Y-5000000D03*
+%TD*%
+D11*
+%TO.P,J1,1*%
+%TO.N,VCC*%
+X20000000Y-5000000D03*
+%TD*%
+D12*
+%TO.N,GND*%
+X7000000Y-8000000D03*
+%TD*%
+D13*
+%TO.N,VCC*%
+X5000000Y-5000000D02*
+X20000000Y-5000000D01*
+%TO.N,GND*%
+X7000000Y-5000000D02*
+X7000000Y-8000000D01*
+%TD*%
+%TO.N,SIG*%
+G75*
+X10000000Y-12000000D02*
+G03*
+X12000000Y-10000000I0J2000000D01*
+G01*
+%TD*%
+%TO.N,VCC*%
+G36*
+X22000000Y-2000000D02*
+X28000000Y-2000000D01*
+X28000000Y-8000000D01*
+X22000000Y-8000000D01*
+X22000000Y-2000000D01*
+G37*
+%TD*%
+%LPC*%
+D12*
+X25000000Y-5000000D03*
+%LPD*%
+M02*
+"""
+_GBR_BOT = """%TF.FileFunction,Copper,L2,Bot*%
+%FSLAX46Y46*%
+%MOMM*%
+%LPD*%
+%TA.AperFunction,ComponentPad*%
+%ADD11C,1.600000*%
+%TD*%
+%TA.AperFunction,ViaPad*%
+%ADD12C,0.600000*%
+%TD*%
+D11*
+%TO.P,J1,1*%
+%TO.N,VCC*%
+X20000000Y-5000000D03*
+%TD*%
+D12*
+%TO.N,GND*%
+X7000000Y-8000000D03*
+%TD*%
+%TO.N,GND*%
+G36*
+X0Y0D02*
+G01*
+X30000000Y0D01*
+X30000000Y-15000000D01*
+X0Y-15000000D01*
+X0Y0D01*
+G37*
+%TD*%
+M02*
+"""
+_GBR_EDGE = """%TF.FileFunction,Profile,NP*%
+%FSLAX46Y46*%
+%MOMM*%
+%ADD10C,0.100000*%
+D10*
+X14000000Y-12000000D02*
+X16000000Y-12000000D01*
+X16000000Y-13000000D01*
+X14000000Y-13000000D01*
+X14000000Y-12000000D01*
+X0Y0D02*
+X30000000Y0D01*
+X30000000Y-15000000D01*
+X0Y-15000000D01*
+X0Y0D01*
+M02*
+"""
+_DRL = """M48
+; #@! TF.FileFunction,Plated,1,2,PTH
+FMAT,2
+METRIC
+T1C0.300
+T2C1.000
+%
+G90
+G05
+T1
+X7.0Y-8.0
+T2
+X20.0Y-5.0
+M30
+"""
+
+
+def _gerber_set(folder, nets=True):
+    job = {"GeneralSpecs": {"BoardThickness": 1.0},
+           "FilesAttributes": [{"Path": "b-F_Cu.gtl"}, {"Path": "b-B_Cu.gbl"}, {"Path": "b-Edge_Cuts.gm1"}],
+           "MaterialStackup": [{"Type": "Copper", "Thickness": 0.035, "Name": "F.Cu"},
+                               {"Type": "Dielectric", "Thickness": 0.93, "Material": "FR4", "DielectricConstant": 4.5,
+                                "LossTangent": 0.018},
+                               {"Type": "Copper", "Thickness": 0.035, "Name": "B.Cu"}]}
+    top = _GBR_TOP if nets else "\n".join(l for l in _GBR_TOP.splitlines() if not l.startswith("%TO.N"))
+    bot = _GBR_BOT if nets else "\n".join(l for l in _GBR_BOT.splitlines() if not l.startswith("%TO.N"))
+    for name, text in (("b-F_Cu.gtl", top), ("b-B_Cu.gbl", bot), ("b-Edge_Cuts.gm1", _GBR_EDGE),
+                       ("b.drl", _DRL), ("b-job.gbrjob", json.dumps(job))):
+        with open(os.path.join(folder, name), "w") as fh:
+            fh.write(text)
+
+
+def test_gerber_x2_set_is_read_as_a_board(tmp_path):
+    import zipfile
+    d = tmp_path / "gbr"
+    d.mkdir()
+    _gerber_set(str(d))
+    lay = read_layout(str(d))
+    assert lay.source == "gerber" and lay.copper_layers == ["F.Cu", "B.Cu"]
+    assert lay.nets == ["GND", "SIG", "VCC"]
+    diel = [l for l in lay.stackup if l.kind == "dielectric"][0]
+    assert diel.thickness == pytest.approx(0.93e-3) and diel.eps_r == 4.5 and diel.tand == 0.018
+    assert lay.bbox == pytest.approx((0.0, -15e-3, 30e-3, 0.0))
+    assert len(lay.outline) == 2 and np.ptp(lay.outline[0][:, 0]) == pytest.approx(30e-3)   # edge before the slot
+    u1 = lay.find_pads("U1.1")[0]
+    assert u1.net == "VCC" and u1.shape == "polygon" and u1.layers == ["F.Cu"]
+    assert (u1.w, u1.h) == pytest.approx((1.0e-3, 0.8e-3), rel=1e-3)      # 0.8 x 0.6 body plus the 0.1 radius
+    j1 = lay.find_pads("J1.1")[0]
+    assert j1.layers == ["F.Cu", "B.Cu"] and j1.drill == pytest.approx(1.0e-3) and j1.shape == "circle"
+    assert len(lay.vias) == 1
+    v = lay.vias[0]
+    assert v.net == "GND" and v.drill == pytest.approx(0.3e-3) and v.layers == ("F.Cu", "B.Cu")
+    straight = [t for t in lay.tracks if t.net == "VCC"]
+    assert len(straight) == 1 and straight[0].length == pytest.approx(15e-3) and straight[0].width == 0.25e-3
+    arc = [t for t in lay.tracks if t.net == "SIG"]                       # a quarter circle of 2 mm radius
+    assert sum(t.length for t in arc) == pytest.approx(np.pi * 1e-3, rel=0.01)
+    assert {(p.layer, p.net, len(p.points)) for p in lay.polygons} == {("F.Cu", "VCC", 4), ("B.Cu", "GND", 4)}
+    assert set(lay.components) == {"U1", "J1"} and lay.components["U1"].side == "top"
+    assert any("clear-polarity" in w for w in lay.warnings)
+    # the same set as a zip, through its job file, and through one of its files
+    z = tmp_path / "set.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        for n in os.listdir(d):
+            zf.write(d / n, n)
+    for other in (str(z), str(d / "b-job.gbrjob"), str(d / "b-F_Cu.gtl")):
+        o = read_layout(other)
+        assert (o.nets, len(o.tracks), len(o.pads), len(o.vias)) == (lay.nets, len(lay.tracks), len(lay.pads), 1)
+    # and the board is solvable: 1 A from the connector to U1 along the 0.25 mm track
+    r = DCAnalysis(lay, "VCC", pitch=0.1e-3)
+    r.add_source("J1.1", 5.0)
+    r.add_sink("U1.1", 1.0)
+    res = r.solve()
+    expect = 15e-3 / (5.8e7 * 0.25e-3 * 35e-6)                             # ohms of the track alone
+    assert res.v_max - res.worst_sink[1] == pytest.approx(expect, rel=0.15)
+
+
+def test_gerber_without_net_attributes_is_refused(tmp_path):
+    _gerber_set(str(tmp_path), nets=False)
+    with pytest.raises(ValueError, match="net attributes"):
+        read_layout(str(tmp_path))
