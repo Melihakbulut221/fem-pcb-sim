@@ -34,7 +34,7 @@ your computer.
 Started without arguments it opens the browser interface. From a terminal it
 is the same `fempcb` command described below.
 
-**With Python** (3.9 or newer):
+**With Python** (3.10 or newer):
 
 ```bash
 pip install "fempcb[plot] @ git+https://github.com/Melihakbulut221/fem-pcb-sim"

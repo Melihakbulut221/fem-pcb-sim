@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Finite-element PCB analysis: DC drop, board temperature and track impedance straight from KiCad, Altium, IPC-2581 and HyperLynx files"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = ["numpy>=1.22", "scipy>=1.8"]
 
 [project.optional-dependencies]
