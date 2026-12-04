@@ -1535,3 +1535,17 @@ def test_gui_refuses_other_origins_and_survives_a_bad_run_request():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_places_are_printed_the_way_the_kicad_editor_counts_them(tmp_path):
+    from fempcb.project import run_project
+    lay = read_layout(os.path.join(DATA, "mini_v7.kicad_pcb"))
+    assert lay.y_down and not read_layout(os.path.join(DATA, "mini_ipc2581.xml")).y_down
+    v = lay.vias[0]
+    assert v.y < 0                                           # the analysis counts y upwards
+    src, snk = [p for p in lay.pads if p.net == "VCC"][:2]
+    res = run_project({"board": os.path.join(DATA, "mini_v7.kicad_pcb"),
+                       "rails": [{"net": "VCC", "sources": [{"pads": src.name, "voltage": 5.0}],
+                                  "sinks": [{"pads": snk.name, "current": 0.5}]}]})
+    ats = [c["at"]["y_mm"] for c in res.to_dict()["checks"] if c.get("at")]
+    assert ats and all(y > 0 for y in ats)                   # the file's own sign in the output

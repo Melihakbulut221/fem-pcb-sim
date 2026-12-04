@@ -225,6 +225,17 @@ class ProjectResult:
                                  "plane_gap_mm": n.gap_length / MM, "layers": n.layers,
                                  "widths_mm": [w / MM for w in n.widths]}
                          for n in self.zscan.nets.values()}}
+        if getattr(self.layout, "y_down", False):            # places as the layout file counts them
+            def flip(node):
+                if isinstance(node, dict):
+                    if isinstance(node.get("y_mm"), (int, float)):
+                        node["y_mm"] = -node["y_mm"]
+                    for v in node.values():
+                        flip(v)
+                elif isinstance(node, list):
+                    for v in node:
+                        flip(v)
+            flip(d)
         return d
 
 
@@ -383,6 +394,7 @@ def run_project(proj, layout=None, progress=None):
     res = ProjectResult(proj.get("name") or layout.name or os.path.basename(board_file),
                         board_file, layout, proj)
     res.warnings += list(layout.warnings)
+    ys = -1.0 if getattr(layout, "y_down", False) else 1.0    # y as the layout file counts it
     if proj.get("stackup"):
         apply_stackup(layout, proj["stackup"])
         res.warnings = [w for w in res.warnings if "no stackup" not in w and "permittivity" not in w]
@@ -425,7 +437,7 @@ def run_project(proj, layout=None, progress=None):
         for e in tp.get("edge_sinks") or []:
             th.add_edge_sink(e["side"], e["temperature_c"], e.get("r_per_length", 0.0))
         for m in tp.get("mounts") or []:
-            th.add_mount(m["x_mm"] * MM, m["y_mm"] * MM, m["temperature_c"],
+            th.add_mount(m["x_mm"] * MM, ys * m["y_mm"] * MM, m["temperature_c"],
                          m.get("resistance", 1.0), m.get("radius_mm", 3.0) * MM)
 
     couple = bool(th and analyses and (tp.get("couple_joule", True)))
@@ -480,7 +492,7 @@ def run_project(proj, layout=None, progress=None):
                 _check(res.checks, g, f"voltage drop at {name}", drop * 1e3, lim["drop_mv"], "mV")
         jm, layer, x, y = r.j_max_location()
         st = _check(res.checks, g, "current density", jm * 1e-6, lim["current_density_a_mm2"], "A/mm2",
-                    f"on {layer} at ({x / MM:.1f}, {y / MM:.1f}) mm")
+                    f"on {layer} at ({x / MM:.1f}, {ys * y / MM:.1f}) mm")
         if layer is not None:
             _place(res.checks, x, y, layer)
         if st == "fail":
@@ -489,7 +501,7 @@ def run_project(proj, layout=None, progress=None):
         if r.vias:
             v = r.vias[0]
             st = _check(res.checks, g, "via current", r.via_max, lim["via_current_a"], "A",
-                        f"{v.kind} at ({v.x / MM:.1f}, {v.y / MM:.1f}) mm, drill {v.drill / MM:.2f} mm")
+                        f"{v.kind} at ({v.x / MM:.1f}, {ys * v.y / MM:.1f}) mm, drill {v.drill / MM:.2f} mm")
             _place(res.checks, v.x, v.y)
             if st == "fail":
                 over = [q for q in r.vias if q.current > lim["via_current_a"]]
@@ -684,7 +696,7 @@ def run_project(proj, layout=None, progress=None):
                 q = r.worst_stub
                 f_min = float(spec.get("min_stub_resonance_hz", 3.0 * f_hi))
                 _check(res.checks, g, "via stub resonance", q.resonance / 1e9, f_min / 1e9, "GHz",
-                       f"{q.length / MM:.2f} mm stub at ({q.x / MM:.1f}, {q.y / MM:.1f}) mm, "
+                       f"{q.length / MM:.2f} mm stub at ({q.x / MM:.1f}, {ys * q.y / MM:.1f}) mm, "
                        f"{len(r.stubs)} stubs on the route", lower=True)
                 _place(res.checks, q.x, q.y)
                 if res.checks[-1].status == "fail":
@@ -784,7 +796,7 @@ def run_project(proj, layout=None, progress=None):
         if split:
             v = split[0]
             res.checks.append(Check("return vias", "layer changes onto a plane of another net", float(len(split)),
-                                    None, "", "info", f"first: {v.net} at ({v.x / MM:.1f}, {v.y / MM:.1f}) mm goes "
+                                    None, "", "info", f"first: {v.net} at ({v.x / MM:.1f}, {ys * v.y / MM:.1f}) mm goes "
                                     f"from {v.net_a} ({v.plane_a}) to {v.net_b} ({v.plane_b}); the return current "
                                     "needs a capacitor between the two nearby"))
         res.checks.append(Check("return vias", "layer changes looked at", float(rv.checked), None, "", "info",

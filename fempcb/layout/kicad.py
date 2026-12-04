@@ -104,6 +104,7 @@ def read_kicad(path):
         raise ValueError(f"{path} is not a KiCad board file")
     lay = Layout(os.path.splitext(os.path.basename(path))[0])
     lay.source = "KiCad"
+    lay.y_down = True
     nets = _Nets(root)
 
     # copper layer order: F.Cu, inner layers by number, B.Cu

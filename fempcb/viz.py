@@ -35,6 +35,9 @@ def _decorate(ax, layout, refs=(), side=None, color="w"):
     ax.set_aspect("equal")
     ax.set_xlabel("x (mm)")
     ax.set_ylabel("y (mm)")
+    if getattr(layout, "y_down", False):                     # numbers as the layout editor shows them
+        from matplotlib.ticker import FuncFormatter
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{-v:g}"))
 
 
 def _grid_axes(n, width=6.2, height=4.6, cols=2):

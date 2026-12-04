@@ -112,6 +112,7 @@ def html_report(result, figs=None):
     from . import __version__
     figs = figures(result) if figs is None else figs
     lay = result.layout
+    ys = -1.0 if getattr(lay, "y_down", False) else 1.0      # y as the layout file counts it
     x0, y0, x1, y1 = lay.bbox
     n_fail = len(result.failed)
     n_warn = sum(c.status == "warn" for c in result.checks)
@@ -159,7 +160,7 @@ def html_report(result, figs=None):
                      "<th class=n>y (mm)</th><th class=n>drill (mm)</th><th class=n>current (A)</th></tr>")
             for v in r.vias[:8]:
                 p.append(f"<tr><td>{_e(v.kind)} {_e(v.name)}</td><td class=n>{v.x * 1e3:.2f}</td>"
-                         f"<td class=n>{v.y * 1e3:.2f}</td><td class=n>{v.drill * 1e3:.2f}</td>"
+                         f"<td class=n>{ys * v.y * 1e3:.2f}</td><td class=n>{v.drill * 1e3:.2f}</td>"
                          f"<td class=n>{v.current:.3f}</td></tr>")
             p.append("</table>")
         if f"dc_{net}" in figs:
@@ -299,7 +300,7 @@ def html_report(result, figs=None):
                        f"{_e(v.net_a)} ({_e(v.plane_a)}) → {_e(v.net_b)} ({_e(v.plane_b)})")
                 d = ("needs a capacitor" if v.kind == "split" else
                      "none" if v.distance is None else f"{v.distance * 1e3:.2f}")
-                p.append(f"<tr><td>{_e(v.net)}</td><td class=n>{v.x * 1e3:.1f}, {v.y * 1e3:.1f}</td>"
+                p.append(f"<tr><td>{_e(v.net)}</td><td class=n>{v.x * 1e3:.1f}, {ys * v.y * 1e3:.1f}</td>"
                          f"<td>{_e(v.layer_a)} → {_e(v.layer_b)}</td><td>{ref}</td><td class=n>{d}</td></tr>")
             p.append("</table>")
         p.append("</div>")
@@ -317,7 +318,7 @@ def html_report(result, figs=None):
                 p.append(f"<tr><td>{_e(s.net_a)}</td><td>{_e(s.net_b)}</td><td class=n>{s.volts:g}</td>"
                          f"<td>{_e(s.layer)}</td><td class=n>{s.distance * 1e3:.3f}</td>"
                          f"<td class=n>{s.required * 1e3:.3f}</td>"
-                         f"<td class=n>{s.x * 1e3:.1f}, {s.y * 1e3:.1f}</td></tr>")
+                         f"<td class=n>{s.x * 1e3:.1f}, {ys * s.y * 1e3:.1f}</td></tr>")
             p.append("</table>")
         p.append("</div>")
 
@@ -336,7 +337,7 @@ def html_report(result, figs=None):
                 p.append(f"<tr><td>{_e(c.victim)}</td><td>{_e(c.aggressor)}</td><td>{_e(c.layer)}</td>"
                          f"<td class=n>{c.length * 1e3:.1f}</td><td class=n>{c.gap * 1e3:.2f}</td>"
                          f"<td class=n>{100 * c.next:.2f}</td><td class=n>{100 * c.fext:.2f}</td>"
-                         f"<td class=n>{c.x * 1e3:.1f}, {c.y * 1e3:.1f}</td></tr>")
+                         f"<td class=n>{c.x * 1e3:.1f}, {ys * c.y * 1e3:.1f}</td></tr>")
             p.append("</table>")
             if len(x.couplings) > 20:
                 p.append(f"<p class=mute>{len(x.couplings) - 20} weaker pairs are in the JSON result.</p>")

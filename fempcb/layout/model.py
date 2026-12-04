@@ -92,6 +92,7 @@ class Layout:
     def __init__(self, name=""):
         self.name = name
         self.source = ""
+        self.y_down = False          # the file counts y downwards (KiCad): places are printed its way
         self.stackup: list[StackLayer] = []
         self.outline: list[np.ndarray] = []      # closed loops, largest is the board edge
         self.tracks: list[Track] = []

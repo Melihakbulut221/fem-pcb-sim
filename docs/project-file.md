@@ -32,9 +32,10 @@ check at all end the run with exit code 2, so a typing error cannot turn
 into a pass. Keys that start with `_`, and `comment` or `note`, are free for
 remarks.
 
-Places in the report are in millimetres in the frame of the analysis, x to
-the right and y up. KiCad counts y downwards, so a place printed as
-(60.5, -45.2) is at (60.5, 45.2) in the KiCad editor.
+Places in the report, the JSON output and `thermal.mounts` are in millimetres
+as the layout file counts them: for a KiCad board y grows downwards, as in
+the KiCad editor, so a place can be typed in as it is printed. The single
+commands (`retvia`, `clearance`, `netsp`) print y upwards for every format.
 
 Less common keys: `copper_temp_c` (project or rail, copper temperature for
 the resistance, default 20), `plating_um` (rail, barrel plating of vias,

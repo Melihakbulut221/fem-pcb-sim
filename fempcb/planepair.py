@@ -433,8 +433,8 @@ def plane_pair(layout, net, ground=None, pitch=None, max_cells=5000, default_esr
                             f"({', '.join(unmounted[:6])}{', ...' if len(unmounted) > 6 else ''}): they reach it "
                             "through surface copper only, and 3 nH is assumed for each")
     if both.sum() * pitch**2 < 1e-4:
-        cav.warnings.append("the shape facing ground is smaller than 1 cm2: the net is routed rather than "
-                            "poured, and the plane-pair model is a rough guide only")
+        raise ValueError(f"net {net!r} has only {both.sum() * pitch**2 * 1e4:.2f} cm2 of copper facing {ground!r}: "
+                         "it is routed rather than poured, and the plane-pair model does not apply")
     return cav
 
 
