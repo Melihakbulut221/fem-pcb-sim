@@ -1837,3 +1837,13 @@ def test_board_properties_match_the_layer_sums():
     assert half["layers"][2]["coverage"] == 0.0 and half["k_inplane"] < 0.55 * pr["k_inplane"]
     from fempcb.cli import main
     assert main(["props", os.path.join(os.path.dirname(__file__), "..", "examples", "demo", "demo_board.hyp")]) in (0, None)
+
+
+def test_report_gives_the_board_as_a_block():
+    from fempcb.project import run_project
+    from fempcb.report import html_report
+    res = run_project(os.path.join(os.path.dirname(__file__), "..", "examples", "demo", "demo.fempcb.json"))
+    blk = res.to_dict()["thermal"]["board_as_block"]
+    assert 5 < blk["k_inplane"] < 80 and 0.3 <= blk["k_through"] < 5
+    assert "The board as one block" in html_report(res, figs={})
+    json.dumps(res.to_dict())

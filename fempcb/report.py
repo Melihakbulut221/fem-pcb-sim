@@ -222,6 +222,11 @@ def html_report(result, figs=None):
                  f"{t.power_radiated:.3f} W + chassis {t.power_to_sinks:.3f} W."
                  + (f" Copper loss and temperature solved together in {result.iterations} iterations."
                     if result.iterations > 1 else "") + "</p>")
+        bp = getattr(result, "board_props", None)
+        if bp:
+            cov = ", ".join(f"{_e(q['name'])} {100 * q['coverage']:.0f} %" for q in bp["layers"] if q["kind"] == "copper")
+            p.append(f"<p class=mute>The board as one block, for an airflow model: {bp['k_inplane']:.1f} W/mK in "
+                     f"the plane, {bp['k_through']:.2f} W/mK through it; copper coverage {cov}.</p>")
         if t.components:
             p.append("<table><tr><th>part</th><th class=n>power (W)</th><th class=n>board (°C)</th>"
                      "<th class=n>case (°C)</th><th class=n>junction (°C)</th><th class=n>limit (°C)</th></tr>")

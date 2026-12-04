@@ -12,11 +12,15 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.11.0-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.0-py3-none-any.whl matplotlib` |
+| `fempcb-0.11.1-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.1-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
+
+**New in 0.11.1**
+
+- The thermal section of the report and the JSON (`thermal.board_as_block`) carry the board as one block: conductivity in the plane and through it, and the copper coverage of each layer
 
 **New in 0.11.0**
 

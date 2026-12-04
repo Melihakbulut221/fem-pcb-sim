@@ -262,7 +262,7 @@ position.
 
 ## Validation
 
-`pytest` runs 127 tests. Those with a closed-form reference:
+`pytest` runs 128 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|

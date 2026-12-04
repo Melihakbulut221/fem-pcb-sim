@@ -214,6 +214,7 @@ class ProjectResult:
                 "power_in_w": t.power_in, "power_convected_w": t.power_convected,
                 "power_radiated_w": t.power_radiated, "power_to_chassis_w": t.power_to_sinks,
                 "electrothermal_iterations": self.iterations,
+                "board_as_block": getattr(self, "board_props", None),
                 "components": [{"ref": c.ref, "power_w": c.power, "board_c": c.board, "case_c": c.case,
                                 "junction_c": c.junction, "limit_c": c.limit} for c in t.components],
                 "warnings": list(t.warnings)}
@@ -479,6 +480,12 @@ def run_project(proj, layout=None, progress=None):
             say("solving temperature")
             res.thermal = th.solve()
             res.iterations = 1
+    if res.thermal is not None:
+        from .boardthermal import board_properties
+        try:
+            res.board_props = board_properties(layout, th.pitch, k_dielectric=tp.get("k_dielectric", 0.3))
+        except ValueError:
+            res.board_props = None
     res.timings["dc+thermal"] = time.time() - t0
 
     for (rail, a), r in zip(analyses, dcs):
