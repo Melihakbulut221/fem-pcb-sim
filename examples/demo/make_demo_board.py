@@ -65,6 +65,10 @@ def demo_board():
     for k, (x, y, val) in enumerate(((33, 33.5, "100n"), (43, 33.5, "100n"), (46, 33.5, "4u7"),
                                      (52, 34.2, "100n"), (26, 33.5, "10u")), start=1):
         part(f"C{k}", x, y, 1.6, 0.8, [("1", "+3V3", -0.5, 0, 0.5, 0.6), ("2", "GND", 0.5, 0, 0.5, 0.6)], val)
+        # each capacitor has its ground via in the pad; all but C4 have the supply via there too
+        lay.vias.append(Via("GND", (x + 0.5) * MM, y * MM, 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+        if k != 4:
+            lay.vias.append(Via("+3V3", (x - 0.5) * MM, y * MM, 0.45e-3, 0.2e-3, ("F.Cu", "In2.Cu")))
     lay.polygons.append(Polygon("F.Cu", "+3V3", rect(23.5, 32.5, 26.5, 34)))
     lay.tracks.append(Track("F.Cu", "+5V", 4 * MM, 32 * MM, 11.5 * MM, 30 * MM, 1.5e-3))
 

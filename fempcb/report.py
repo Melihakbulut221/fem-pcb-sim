@@ -232,11 +232,13 @@ def html_report(result, figs=None):
             p.append("</table>")
         if r.decaps:
             p.append("<h3>Capacitors in the model</h3><table><tr><th>part</th><th class=n>C</th>"
-                     "<th class=n>ESR (mΩ)</th><th class=n>ESL (nH)</th><th class=n>self-resonance (MHz)</th></tr>")
+                     "<th class=n>ESR (mΩ)</th><th class=n>loop (nH)</th><th class=n>self-resonance (MHz)</th>"
+                     "<th>loop made of</th></tr>")
             for c in r.decaps[:40]:
                 cv = f"{c.c * 1e6:g} µF" if c.c >= 1e-6 else f"{c.c * 1e9:g} nF"
                 p.append(f"<tr><td>{_e(c.name)}</td><td class=n>{cv}</td><td class=n>{c.esr * 1e3:g}</td>"
-                         f"<td class=n>{c.esl * 1e9:g}</td><td class=n>{c.srf / 1e6:.2f}</td></tr>")
+                         f"<td class=n>{c.esl * 1e9:.2f}</td><td class=n>{c.srf / 1e6:.2f}</td>"
+                         f"<td class=mute>{_e(c.mount)}</td></tr>")
             p.append("</table>")
         p.append("</div>")
 

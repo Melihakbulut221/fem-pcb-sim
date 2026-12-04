@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .match import on_via
 from .zscan import ImpedanceScan
 
 
@@ -114,13 +115,14 @@ def return_vias(layout, nets=None, scan=None, probe=0.8e-3):
         tracks = by_net.get(v.net)
         if not tracks:
             continue
-        r2 = (0.5 * v.size + 20e-6) ** 2
         seen = {}
         for t in tracks:
-            for (xa, ya), (xb, yb) in (((t.x0, t.y0), (t.x1, t.y1)), ((t.x1, t.y1), (t.x0, t.y0))):
-                if (xa - v.x) ** 2 + (ya - v.y) ** 2 <= r2 and t.layer not in seen:
-                    f = min(1.0, probe / t.length)                 # a little way along the track
-                    seen[t.layer] = (xa + f * (xb - xa), ya + f * (yb - ya))
+            u = on_via(t, v)
+            if u is None or t.layer in seen:
+                continue
+            go = 1.0 if u <= 0.5 else -1.0                         # a little way along the longer side
+            f = min(1.0, max(0.0, u + go * min(1.0, probe / t.length)))
+            seen[t.layer] = (t.x0 + f * (t.x1 - t.x0), t.y0 + f * (t.y1 - t.y0))
         if len(seen) < 2:
             continue
         layers = sorted(seen, key=copper.index)

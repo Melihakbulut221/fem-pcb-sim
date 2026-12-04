@@ -13,12 +13,18 @@ checked: not creepage over a slot, not the distance through the dielectric.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from fnmatch import fnmatchcase
+from fnmatch import fnmatchcase as _fn
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from .layout.raster import rotate
+
+
+def fnmatchcase(name, pattern):
+    """Shell pattern, or the name itself (bus names like ``D[0]`` are not patterns)."""
+    return name == pattern or _fn(name, pattern)
+
 
 # upper voltage of each row, then the spacing in mm
 _ROWS = (15, 30, 50, 100, 150, 170, 250, 300, 500)

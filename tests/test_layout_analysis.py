@@ -1242,3 +1242,121 @@ def test_air_speed_that_would_cool_a_hot_board():
         less = run_project(dict(proj, thermal=dict(proj["thermal"], suggest=False,
                                                    airflow_m_s=slower[slower.index(r.cooling) - 1])))
         assert [c for c in less.checks if c.group == "thermal" and c.status == "fail"]
+
+
+def test_capacitor_loop_inductance_from_its_mounting():
+    from fempcb.planepair import mount_inductance
+    cu = 35e-6
+    lay = Layout("mount")
+    lay.stackup = [StackLayer("F.Cu", "copper", cu), StackLayer("d1", "dielectric", 0.1e-3),
+                   StackLayer("In1.Cu", "copper", cu), StackLayer("d2", "dielectric", 0.1e-3),
+                   StackLayer("In2.Cu", "copper", cu), StackLayer("d3", "dielectric", 1.2e-3),
+                   StackLayer("B.Cu", "copper", cu)]
+    lay.outline = [rect(0, 0, 40, 30)]
+    lay.polygons.append(Polygon("In1.Cu", "GND", rect(0, 0, 40, 30)))
+    lay.polygons.append(Polygon("In2.Cu", "VDD", rect(0, 0, 40, 30)))
+
+    def cap(ref, x, y, value, via_dx):
+        c = Component(ref, value, "", x * MM, y * MM, 0.0, "top", ((x - 1) * MM, (y - .5) * MM, (x + 1) * MM, (y + .5) * MM))
+        for num, net, dx in (("1", "VDD", -0.5), ("2", "GND", 0.5)):
+            p = Pad(net, ["F.Cu"], (x + dx) * MM, y * MM, "rect", 0.5 * MM, 0.6 * MM, 0.0, 0.0, ref, num)
+            c.pads.append(p)
+            lay.pads.append(p)
+            lay.vias.append(Via(net, (x + dx + np.sign(dx) * via_dx) * MM, y * MM, 0.45e-3, 0.2e-3, ("F.Cu", "B.Cu")))
+        lay.components[ref] = c
+        return c
+    near = cap("C1", 10, 10, "100n", 0.0)                     # vias in the pads
+    far = cap("C2", 20, 10, "100n", 2.0)                      # vias 2 mm out on each side
+    z = lay.layer_z()
+    h1 = z["In1.Cu"] - z["F.Cu"]
+    l1, how = mount_inductance(lay, near.pads[0], near.pads[1], "In2.Cu", "In1.Cu", "In1.Cu")
+    mu0 = 4e-7 * np.pi
+    body = mu0 * (h1 + 0.15e-3) * 1e-3 / 0.6e-3
+    vias = mu0 * h1 / np.pi * np.arccosh(1e-3 / 0.225e-3)     # two barrels 1 mm apart down to the nearer plane
+    assert l1 == pytest.approx(body + vias, rel=1e-6) and "body" in how and "vias 1.0 mm apart" in how
+    l2, how2 = mount_inductance(lay, far.pads[0], far.pads[1], "In2.Cu", "In1.Cu", "In1.Cu")
+    assert l2 > 1.8 * l1 and "to the VDD via" in how2
+    cav = plane_pair(lay, "VDD", "GND")
+    by = {c.name: c for c in cav.decaps}
+    assert by["C1"].esl == pytest.approx(l1) and by["C2"].esl == pytest.approx(l2) and 0.3e-9 < l1 < 0.8e-9
+    fixed = plane_pair(lay, "VDD", "GND", default_esl=0.8e-9)
+    assert {c.esl for c in fixed.decaps} == {0.8e-9}
+    lay.vias = [v for v in lay.vias if not (v.net == "GND" and abs(v.x - 10.5 * MM) < 1e-6)]
+    lay.vias = [v for v in lay.vias if v.net != "GND"]        # no ground via anywhere
+    loose = plane_pair(lay, "VDD", "GND")
+    assert loose.decaps[0].esl == 3e-9 and any("no via to its plane" in w for w in loose.warnings)
+
+
+def test_gerber_as_other_tools_write_it():
+    from fempcb.layout.gerber import _Gerber, _drill_hits
+    # several commands in one block, inch, modal operation codes
+    g = _Gerber("a", "%FSLAX24Y24*MOIN*%\n%ADD10C,0.01*ADD11C,0.05*%\n%TO.N,A*%\nD10*\nX0Y0D02*\nX10000Y0D01*\n"
+                     "X10000Y10000*\nD11*\nX20000Y0D03*\nX30000Y0*\nX40000Y0*\nM02*\n")
+    assert [round(float(np.hypot(c - a, d - b)) * 1e3, 3) for _, a, b, c, d, _ in g.tracks] == [25.4, 25.4]
+    assert g.tracks[0][5] == pytest.approx(0.254e-3) and len(g.flashes) == 3
+    assert g.apertures[11]["w"] == pytest.approx(1.27e-3)
+    # trailing zeros left out; a comment with a percent sign; a net name with an escape and one that holds G4
+    g = _Gerber("b", "%FSTAX24Y24*%\n%MOIN*%\nG04 50% done*\n%ADD10C,0.01*%\n%TO.N,SIG4_\\u00DC*%\nD10*\n"
+                     "X0Y0D02*\nX01Y0D01*\nM02*\n")
+    assert len(g.tracks) == 1 and g.tracks[0][0] == "SIG4_\u00dc"
+    assert g.tracks[0][3] == pytest.approx(25.4e-3)             # "01" in a 2.4 format is 01.0000 inch
+    # single-quadrant arc: a quarter circle, not three quarters
+    g = _Gerber("c", "%FSLAX24Y24*%\n%MOIN*%\n%ADD10C,0.01*%\nD10*\nG74*\nX0Y0D02*\n"
+                     "G02X20000Y0I10000J10000D01*\nM02*\n")
+    length = sum(float(np.hypot(c - a, d - b)) for _, a, b, c, d, _ in g.tracks)
+    assert length == pytest.approx(np.pi / 2 * np.sqrt(2) * 25.4e-3, rel=0.02)
+    # Excellon: zeros kept in front, format given, tool selection with feed, plating per tool, slot, repeat, routing
+    hits = _drill_hits("M48\nINCH,LZ\nT01C0.0118\nT02C0.0315\n%\nT01\nX0125Y02\nT02F100S50\nX02Y02\nM30\n")
+    assert hits[0][:2] == pytest.approx((31.75e-3, 50.8e-3)) and hits[1][2] == pytest.approx(0.8e-3, rel=1e-3)
+    hits = _drill_hits("M48\n;FILE_FORMAT=2:5\nINCH,TZ\nT1C0.012\n%\nT1\nX0100000Y0\nM30\n")
+    assert hits[0][0] == pytest.approx(25.4e-3)
+    hits = _drill_hits("M48\nMETRIC,LZ,000.00\nT1C0.3\n%\nT1\nX01250Y00100\nM30\n")
+    assert hits[0][:2] == pytest.approx((12.5e-3, 1.0e-3))
+    mixed = _drill_hits("M48\n; #@! TF.FileFunction,MixedPlating,1,2\nMETRIC\n; #@! TA.AperFunction,Plated,PTH,ViaDrill\n"
+                        "T1C0.300\n; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill\nT2C3.000\n%\nT1\nX1.0Y1.0\n"
+                        "R2X1.0\nT2\nX9.0Y9.0\nX20.0Y5.0G85X22.0Y5.0\nG00X30.0Y30.0\nM15\nG01X32.0Y30.0\nM30\n")
+    assert [h[3] for h in mixed] == [True, True, True, False, False, False]
+    assert [round(h[0] * 1e3, 1) for h in mixed] == [1.0, 2.0, 3.0, 9.0, 20.0, 22.0]
+
+
+def test_review_cases_of_matching_return_vias_and_set(tmp_path, capsys):
+    from fempcb.match import match_groups
+    from fempcb.returnvia import return_vias
+    lay = Layout("r")
+    lay.stackup = [StackLayer("F.Cu", "copper", 35e-6), StackLayer("d1", "dielectric", 0.1e-3),
+                   StackLayer("In1.Cu", "copper", 35e-6), StackLayer("d2", "dielectric", 1.0e-3),
+                   StackLayer("In2.Cu", "copper", 35e-6), StackLayer("d3", "dielectric", 0.1e-3),
+                   StackLayer("B.Cu", "copper", 35e-6)]
+    lay.outline = [rect(0, 0, 60, 30)]
+    lay.polygons.append(Polygon("In1.Cu", "GND", rect(0, 0, 60, 30)))
+    lay.polygons.append(Polygon("In2.Cu", "GND", rect(0, 0, 60, 30)))
+    lay.tracks.append(Track("F.Cu", "D[0]", 5 * MM, 5 * MM, 15 * MM, 5 * MM, 0.2e-3))
+    for k in range(100):                                      # 15 mm more in 0.15 mm pieces
+        lay.tracks.append(Track("F.Cu", "D[0]", (15 + 0.15 * k) * MM, 5 * MM, (15.15 + 0.15 * k) * MM, 5 * MM, 0.2e-3))
+    lay.tracks.append(Track("F.Cu", "D[1]", 5 * MM, 8 * MM, 30 * MM, 8 * MM, 0.2e-3))
+    g = match_groups(lay, [{"nets": ["D[0]", "D[1]"]}])[0]
+    assert [n.net for n in g.nets] == ["D[1]", "D[0]"] or [n.net for n in g.nets] == ["D[0]", "D[1]"]
+    assert {round(n.length * 1e3, 2) for n in g.nets} == {25.0}
+    assert g.spread < 1e-13
+    assert match_groups(lay, [{"nets": "NOPE*"}])[0].warnings == ["no net matched"]
+    # a via in the middle of the top track, the bottom track ending on it
+    lay.tracks.append(Track("F.Cu", "S", 5 * MM, 20 * MM, 40 * MM, 20 * MM, 0.2e-3))
+    lay.tracks.append(Track("B.Cu", "S", 20 * MM, 20 * MM, 20 * MM, 28 * MM, 0.2e-3))
+    lay.vias.append(Via("S", 20 * MM, 20 * MM, 0.5e-3, 0.25e-3, ("F.Cu", "B.Cu")))
+    r = return_vias(lay, ["S"])
+    assert r.checked == 1 and r.vias[0].kind == "stitch" and r.vias[0].distance is None
+    assert match_groups(lay, [{"nets": "S"}])[0].nets[0].vias == 1
+    # --set: a net name with a dot in it
+    demo = os.path.join(os.path.dirname(__file__), "..", "examples", "demo")
+    pj = tmp_path / "p.json"
+    pj.write_text(json.dumps({"board": os.path.join(os.path.abspath(demo), "demo_board.hyp"),
+                              "clearance": {"voltages": {"+5V": 5}, "others_v": 0}}))
+    assert main(["run", str(pj), "--no-report", "--set", "clearance.voltages.+3V3=60",
+                 "--set", "clearance.voltages.X.Y=3", "--set", "clearance.min_mm=0.2"]) in (0, 1)
+    out = capsys.readouterr().out
+    assert "(60 V)" in out and "no net matches 'X.Y'" in out
+    assert main(["run", str(pj), "--no-report", "--set", "clearance.others_v.x=1"]) not in (0, 1)
+    assert "inside a plain value" in capsys.readouterr().err
+    one = Layout("single")
+    one.default_stackup(["F.Cu"])
+    assert one.thickness == pytest.approx(1.6e-3)

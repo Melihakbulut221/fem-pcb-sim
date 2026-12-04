@@ -26,3 +26,13 @@ for key, png in figs.items():
 with open(os.path.join(root, "docs", "demo_report.html"), "w", encoding="utf-8") as f:
     f.write(html_report(res, figs))
 print(res.summary())
+
+# the excerpt in the README: the same summary without the informative lines
+lines = [l for l in res.summary().splitlines() if "[INFO]" not in l and not l.strip().startswith("warning")]
+readme = os.path.join(root, "README.md")
+with open(readme, encoding="utf-8") as f:
+    text = f.read()
+a = text.index("```text\nfempcb demo board:")
+b = text.index("```", a + 8)
+with open(readme, "w", encoding="utf-8") as f:
+    f.write(text[:a] + "```text\n" + "\n".join(lines) + "\n" + text[b:])

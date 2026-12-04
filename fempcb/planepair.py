@@ -57,6 +57,7 @@ class Decap:
     c: float
     esr: float
     esl: float
+    mount: str = ""          # how the loop inductance was found
 
     @property
     def srf(self):
@@ -142,8 +143,8 @@ class DecapSuggestion:
         parts = ", ".join(f"{n} x {val(c)}" for c, n in self.added)
         if self.met:
             return (f"{parts} beside {self.port} would bring it to {self.z_after * 1e3:.0f} mohm "
-                    f"(each with {self.esl * 1e9:g} nH of loop)")
-        return (f"not met with {self.count} more capacitors of {self.esl * 1e9:g} nH loop each "
+                    f"(each with {self.esl * 1e9:.2g} nH of loop)")
+        return (f"not met with {self.count} more capacitors of {self.esl * 1e9:.2g} nH loop each "
                 f"(best {self.z_after * 1e3:.0f} mohm at {self.f_after / 1e6:.3g} MHz with {parts}): "
                 "the mounting inductance or the plane spacing has to come down")
 
@@ -273,14 +274,79 @@ def ground_net(layout):
     return max(cands)[1]
 
 
+MU0 = 4e-7 * np.pi
+
+
+def mount_inductance(layout, pad_net, pad_gnd, layer, glayer, plane_below=None):
+    """Loop inductance of a two-pad capacitor as it is mounted.
+
+    Three pieces in series: the body over the nearest plane, the copper from
+    each pad to its via, and the pair of vias down to the plane pair
+    (``layer`` carries the net, ``glayer`` the ground).  Returns henries and
+    a short description, or ``(None, reason)`` when a pad has no via to its
+    plane.
+    """
+    z = layout.layer_z()
+    copper = layout.copper_layers
+    cap_layer = next((l for l in pad_net.layers if l in copper), None)
+    if cap_layer is None:
+        return None, "pad on no copper layer"
+    zc = z[cap_layer]
+    below = plane_below if plane_below in z and plane_below != cap_layer else None
+    h1 = abs(z[below] - zc) if below else min((abs(z[l] - zc) for l in (layer, glayer) if l != cap_layer),
+                                              default=0.2e-3)
+    h1 = max(h1, 20e-6)
+    pitch = float(np.hypot(pad_net.x - pad_gnd.x, pad_net.y - pad_gnd.y))
+    body_w = max(min(pad_net.w, pad_net.h) if abs(pad_net.w - pad_net.h) < 1e-9 else max(pad_net.w, pad_net.h), 0.2e-3)
+    total = MU0 * (h1 + 0.15e-3) * pitch / body_w            # the part itself, half its height above the pads
+    parts = [f"body {total * 1e9:.2f}"]
+    found = []
+    for pad, target in ((pad_net, layer), (pad_gnd, glayer)):
+        if target in pad.layers or (pad.drill > 0):
+            found.append((pad.x, pad.y, max(pad.drill, 0.3e-3), abs(z[target] - zc) if pad.drill > 0 else 0.0))
+            continue
+        best = None
+        for v in layout.vias:
+            if v.net != pad.net:
+                continue
+            span = layout.layers_between(*v.layers)
+            if cap_layer in span and target in span:
+                d = float(np.hypot(v.x - pad.x, v.y - pad.y))
+                if best is None or d < best[0]:
+                    best = (d, v)
+        if best is None:
+            return None, f"no via from the {pad.net} pad to {target}"
+        d, v = best
+        run = max(0.0, d - 0.5 * min(pad.w, pad.h))
+        w = max(min(pad.w, pad.h), 0.15e-3)
+        l_tr = MU0 * h1 * run / (w + h1)
+        total += l_tr
+        if run > 0:
+            parts.append(f"{run * 1e3:.1f} mm to the {pad.net} via {l_tr * 1e9:.2f}")
+        found.append((v.x, v.y, max(v.drill, 0.5 * v.size, 0.1e-3), abs(z[target] - zc)))
+    (xa, ya, da, ha), (xb, yb, db, hb) = found
+    single = min(ha, hb) <= 0                                 # one pad sits on its plane already
+    depth = max(ha, hb) if single else min(ha, hb)
+    if depth > 0:
+        s = max(float(np.hypot(xa - xb, ya - yb)), 1.05 * 0.5 * (da + db))
+        l_v = MU0 * depth / np.pi * np.arccosh(s / (0.5 * (da + db))) * (0.5 if single else 1.0)
+        total += l_v
+        parts.append((f"one via {depth * 1e3:.2f} mm deep" if single else
+                      f"vias {s * 1e3:.1f} mm apart, {depth * 1e3:.2f} mm deep") + f" {l_v * 1e9:.2f}")
+    return float(min(max(total, 0.1e-9), 20e-9)), " + ".join(parts) + " nH"
+
+
 def plane_pair(layout, net, ground=None, pitch=None, max_cells=5000, default_esr=0.015,
-               default_esl=0.8e-9, decap_values=None):
+               default_esl=None, decap_values=None):
     """Build the cavity of ``net`` over the ground plane next to it, with the
     capacitors found between the two nets.
 
     The layer pair with the largest capacitance is used.  Capacitor values
     are read from the component values (``"100n"``, ``"4u7"``); override or
-    complete them with ``decap_values = {"C12": 1e-6}``.
+    complete them with ``decap_values = {"C12": 1e-6}``.  With
+    ``default_esl=None`` the loop inductance of each capacitor is worked out
+    from how it is mounted (:func:`mount_inductance`); a number is used for
+    all of them instead.
     """
     ground = ground or ground_net(layout)
     if net not in layout.nets:
@@ -328,7 +394,7 @@ def plane_pair(layout, net, ground=None, pitch=None, max_cells=5000, default_esr
     cav.mask = both
 
     values = dict(decap_values or {})
-    missing = []
+    missing, unmounted = [], []
     for ref, comp in layout.components.items():
         pads_net = [p for p in comp.pads if p.net == net]
         pads_gnd = [p for p in comp.pads if p.net == ground]
@@ -344,10 +410,28 @@ def plane_pair(layout, net, ground=None, pitch=None, max_cells=5000, default_esr
                 missing.append(ref)
             continue
         p = pads_net[0]
-        cav.add_decap(p.x, p.y, c, default_esr, default_esl, name=ref)
+        if default_esl is not None:
+            cav.add_decap(p.x, p.y, c, default_esr, default_esl, name=ref)
+            cav.decaps[-1].mount = "given"
+            continue
+        i, j = grid.cell(p.x, p.y)
+        cap_layer = next((l for l in p.layers if l in copper), copper[0])
+        k = copper.index(cap_layer)
+        order = [copper[q] for step in (1, -1) for q in ([k + step] if 0 <= k + step < len(copper) else [])]
+        below = next((l for l in order if fill(l, ground)[i, j] or fill(l, net)[i, j]), None)
+        ind, how = mount_inductance(layout, p, pads_gnd[0], layer, glayer, below)
+        if ind is None:
+            unmounted.append(ref)
+            ind, how = 3e-9, how + ": 3 nH assumed"
+        cav.add_decap(p.x, p.y, c, default_esr, ind, name=ref)
+        cav.decaps[-1].mount = how
     if missing:
         cav.warnings.append(f"{len(missing)} capacitors on the net have no readable value and are left out "
                             f"({', '.join(missing[:6])}{', ...' if len(missing) > 6 else ''})")
+    if unmounted:
+        cav.warnings.append(f"{len(unmounted)} capacitors have a pad with no via to its plane "
+                            f"({', '.join(unmounted[:6])}{', ...' if len(unmounted) > 6 else ''}): they reach it "
+                            "through surface copper only, and 3 nH is assumed for each")
     if both.sum() * pitch**2 < 1e-4:
         cav.warnings.append("the shape facing ground is smaller than 1 cm2: the net is routed rather than "
                             "poured, and the plane-pair model is a rough guide only")

@@ -66,21 +66,21 @@ report finds them:
 ```text
 fempcb demo board: FAIL (28 of 37 checks pass)
   rail +3V3
-    [PASS] voltage drop at U3: 0.1722 % (limit 3 %) - 5.7 mV of 3.3 V
-    [FAIL] current density: 25.41 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm
-    [FAIL] via current: 1.172 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 2 barrels over the limit, add about 1 vias beside them
+    [PASS] voltage drop at U3: 0.1598 % (limit 3 %) - 5.3 mV of 3.3 V
+    [FAIL] current density: 23.98 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.6x the copper cross-section (wider, thicker, or a parallel layer)
+    [FAIL] via current: 1.025 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 1 barrels over the limit, add about 1 vias beside them
   rail GND (return of +3V3)
-    [PASS] supply plus return drop at U3: 0.2727 % (limit 3 %) - 9.0 mV of 3.3 V
-    [FAIL] current density: 32.05 A/mm2 (limit 15 A/mm2) - on In1.Cu at (14.0, 26.8) mm
-    [FAIL] via current: 3 A (limit 1 A) - via at (14.0, 26.8) mm, drill 0.30 mm; 2 barrels over the limit, add about 3 vias beside them
+    [PASS] supply plus return drop at U3: 0.2596 % (limit 3 %) - 8.6 mV of 3.3 V
+    [FAIL] current density: 31.88 A/mm2 (limit 15 A/mm2) - on In1.Cu at (14.0, 26.8) mm; the neck needs about 2.1x the copper cross-section (wider, thicker, or a parallel layer)
+    [FAIL] via current: 3 A (limit 1 A) - via at (14.0, 26.8) mm, drill 0.30 mm; 3 barrels over the limit, add about 3 vias beside them
   rail +5V
-    [PASS] voltage drop at U1.1: 0.04386 % (limit 3 %) - 2.2 mV of 5 V
-    [FAIL] current density: 19.23 A/mm2 (limit 15 A/mm2) - on F.Cu at (5.5, 31.3) mm
+    [PASS] voltage drop at U1.1: 0.04385 % (limit 3 %) - 2.2 mV of 5 V
+    [FAIL] current density: 19.23 A/mm2 (limit 15 A/mm2) - on F.Cu at (5.5, 31.3) mm; the neck needs about 1.3x the copper cross-section (wider, thicker, or a parallel layer)
   thermal
-    [PASS] hottest point of the board: 85.91 C (limit 100 C) - ambient 40 C
-    [PASS] junction of U1: 93.95 C (limit 125 C) - 0.9 W, board under it 83.2 C
-    [PASS] junction of U2: 92.75 C (limit 105 C) - 1.2 W, board under it 83.6 C
-    [PASS] junction of U3: 88.03 C (limit 105 C) - 0.4 W, board under it 80.0 C
+    [PASS] hottest point of the board: 85.89 C (limit 100 C) - ambient 40 C
+    [PASS] junction of U1: 93.94 C (limit 125 C) - 0.9 W, board under it 83.1 C
+    [PASS] junction of U2: 92.3 C (limit 105 C) - 1.2 W, board under it 83.1 C
+    [PASS] junction of U3: 87.74 C (limit 105 C) - 0.4 W, board under it 79.7 C
   impedance
     [PASS] USB_N differential, target 90 ohm: 4.214 % off (limit 10 % off) - Zdiff 93.8 ohm with USB_P
     [PASS] USB_P differential, target 90 ohm: 4.214 % off (limit 10 % off) - Zdiff 93.8 ohm with USB_N
@@ -97,11 +97,11 @@ fempcb demo board: FAIL (28 of 37 checks pass)
     [PASS] return loss up to 2.5 GHz: 27.6 dB (limit 15 dB)
     [PASS] eye height at 0.48 Gbit/s: 99.26 % (limit 80 %) - share of the swing, 521 ps edges, channel alone
   crosstalk
-    [FAIL] CLK from RST: 2.856 % (limit 2 %) - near end, 11.2 mm side by side at 0.20 mm on F.Cu
+    [FAIL] CLK from RST: 2.856 % (limit 2 %) - near end, 11.2 mm side by side at 0.20 mm on F.Cu; about 1.2x the centre spacing, or a shorter run side by side, would meet the limit
   timing
     [PASS] USB: delay spread: 0.5619 ps (limit 5 ps) - USB_P 224.3 ps, USB_N 223.8 ps
   plane impedance +3V3
-    [FAIL] |Z| at U2 up to 200 MHz: 367.6 mohm (limit 165 mohm) - worst at 196 MHz; 1 x 22 nF, 1 x 10 nF, 1 x 4.7 nF beside U2 would bring it to 164 mohm
+    [FAIL] |Z| at U2 up to 200 MHz: 710.6 mohm (limit 165 mohm) - worst at 196 MHz; 1 x 22 nF, 1 x 10 nF, 3 x 4.7 nF, 2 x 2.2 nF, 2 x 1 nF beside U2 would bring it to 160 mohm (each with 1.8 nH of loop)
 ```
 
 The report marks every failed check that has a place on the board:
@@ -259,7 +259,7 @@ position.
 
 ## Validation
 
-`pytest` runs 100 tests. Those with a closed-form reference:
+`pytest` runs 103 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -270,6 +270,7 @@ position.
 | 0.2 and 0.5 mm tracks at 0°, 30°, 45°, two grid pitches | ρ L / (W t) | 5 % |
 | 1 mm wide poured strip at 0°, 30°, 45°, three grid pitches | ρ L / (W t) | 4 % |
 | KiCad 7 file, the same in KiCad 10 syntax, and its IPC-2581 and ODB++ exports by KiCad | same nets, pads, stackup; DC drop of a routed track with a via against ρ L / (W t) | 6 % |
+| Loop inductance of a capacitor with its vias in the pads | body over the plane plus the two-wire line of the via pair | exact (same formula, geometry taken from the board) |
 | Eye height of a single-pole channel at 1 Gbit/s | 1 − 2·exp(−T/τ) | 0.02 of the swing |
 | Delay of a net through a via against the same net on one layer | barrel length at the dielectric's speed | 5 % |
 | Near-end and far-end crosstalk coefficients of a coupled microstrip | the four-port modal solution of the same pair at slow edges | 3 % |

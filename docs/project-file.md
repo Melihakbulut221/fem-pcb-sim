@@ -257,7 +257,7 @@ same table without a project.
 ```json
 [ { "net": "+3V3", "port": "U1", "f_min_hz": 1e5, "f_max_hz": 2e8,
     "target_mohm": 150,
-    "default_esl_nh": 0.8, "default_esr_mohm": 15,
+    "default_esr_mohm": 15,
     "decaps": { "C12": "10u", "C13": 4.7e-6 } } ]
 ```
 
@@ -267,11 +267,19 @@ with `"ripple_percent": 5` derives it from the rail voltage as
 `V · ripple / I`. Capacitor values come from the component values in the board
 file (`100n`, `4u7`, `0.1uF`); `decaps` overrides or completes them.
 
+The loop inductance of each capacitor is worked out from how it is mounted:
+the body over the nearest plane, the copper from each pad to its via, and
+the pair of vias down to the plane pair (closer vias and planes nearer the
+part give less). The report lists the pieces for every capacitor. A pad with
+no via to its plane is named in a warning and 3 nH is assumed. To use one
+number for all of them instead, give `"default_esl_nh": 0.8`.
+
 When the target is missed, the check names capacitors that would meet it:
 values from the E3 series between 1 nF and 100 µF are added one at a time
 beside the port, each time the one that lowers the worst point of the band
-most, each with `default_esl_nh` of loop inductance and a typical series
-resistance for its value. The curve with them is drawn dashed in the report.
+most, each mounted like the better ones already on the board (the lower
+quartile of their loop inductances, or `default_esl_nh`) with a typical
+series resistance for its value. The curve with them is drawn dashed in the report.
 If twelve are not enough, the check says so: the inductance of the mounting
 or the spacing of the planes is then the limit, not the capacitance.
 

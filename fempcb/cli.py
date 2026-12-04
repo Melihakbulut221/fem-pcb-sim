@@ -132,7 +132,7 @@ def _layout_parsers(sub):
     p.add_argument("--ground", help="ground net (default: found by name)")
     p.add_argument("--fmin", type=float, default=1e5)
     p.add_argument("--fmax", type=float, default=2e9)
-    p.add_argument("--esl", type=float, default=0.8, help="capacitor loop inductance, nH")
+    p.add_argument("--esl", type=float, help="capacitor loop inductance, nH (default: from how each one is mounted)")
     p.add_argument("--esr", type=float, default=15.0, help="capacitor series resistance, mohm")
     p.add_argument("--target", type=float, help="target impedance in mohm, drawn on the plot")
     p.add_argument("--plot", help="PNG of |Z| against frequency")
@@ -240,20 +240,31 @@ def _cmd_run(a):
                 value = json.loads(raw)
             except ValueError:
                 value = raw
-            node = project
-            path = [int(k) if k.lstrip("-").isdigit() else k for k in key.split(".")]
-            for k, nxt in zip(path[:-1], path[1:]):
-                try:
-                    node = node[k]
-                except (KeyError, IndexError, TypeError):
-                    if not isinstance(node, dict):
-                        raise ValueError(f"--set {key}: nothing at {k!r}") from None
-                    node[k] = [] if isinstance(nxt, int) else {}
-                    node = node[k]
-            try:
-                node[path[-1]] = value
-            except (IndexError, TypeError):
-                raise ValueError(f"--set {key}: nothing at {path[-1]!r}") from None
+            node, parts = project, key.split(".")
+            while True:
+                if isinstance(node, list):
+                    try:
+                        k, rest = int(parts[0]), parts[1:]
+                        node[k]
+                    except (ValueError, IndexError):
+                        raise ValueError(f"--set {key}: nothing at {parts[0]!r}") from None
+                elif isinstance(node, dict):
+                    # a key may hold dots itself (a net called +3.3V): the longest one that exists wins
+                    n = next((n for n in range(len(parts), 0, -1) if ".".join(parts[:n]) in node), 1)
+                    k, rest = ".".join(parts[:n]), parts[n:]
+                else:
+                    raise ValueError(f"--set {key}: {parts[0]!r} is inside a plain value")
+                if not rest:
+                    node[k] = value
+                    break
+                if isinstance(node, dict) and k not in node:
+                    node[k] = {}
+                child = node[k]
+                if k in ("voltages", "decaps") and isinstance(child, dict) \
+                        and not any(".".join(rest[:n]) in child for n in range(1, len(rest) + 1)):
+                    child[".".join(rest)] = value            # maps by net or part name: the rest is the name
+                    break
+                node, parts = child, rest
     res = run_project(project, progress=lambda m: print(f"... {m}", file=sys.stderr))
     print(res.summary())
     html_path = None if a.no_report else (a.report or os.path.splitext(a.project)[0] + ".html")
@@ -377,7 +388,7 @@ def _cmd_pdnz(a):
     from .layout import read_layout
     from .planepair import plane_pair, port_at
     lay = read_layout(a.board)
-    cav = plane_pair(lay, a.net, a.ground, default_esr=a.esr * 1e-3, default_esl=a.esl * 1e-9)
+    cav = plane_pair(lay, a.net, a.ground, default_esr=a.esr * 1e-3, default_esl=a.esl * 1e-9 if a.esl is not None else None)
     for port in a.port:
         port_at(cav, lay, port)
     r = cav.solve(np.logspace(np.log10(a.fmin), np.log10(a.fmax), 200))

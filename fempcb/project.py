@@ -132,7 +132,8 @@ class ProjectResult:
             d["plane_impedance"][net] = {
                 "layers": list(r.layers), "separation_um": r.separation * 1e6, "eps_r": r.eps_r,
                 "area_cm2": r.area * 1e4, "plane_capacitance_nf": r.c_plane * 1e9,
-                "decaps": [{"ref": c.name, "c_f": c.c, "esr_ohm": c.esr, "esl_h": c.esl} for c in r.decaps],
+                "decaps": [{"ref": c.name, "c_f": c.c, "esr_ohm": c.esr, "esl_h": c.esl, "mounting": c.mount}
+                           for c in r.decaps],
                 "frequency_hz": [float(f) for f in r.freqs],
                 "z_ohm": {k: [float(abs(v)) for v in z] for k, z in r.z.items()},
                 "anti_resonances": {k: [{"f_hz": f, "z_ohm": z} for f, z in r.resonances(k)] for k in r.z},
@@ -819,7 +820,8 @@ def run_project(proj, layout=None, progress=None):
             say(f"plane impedance of {spec['net']}")
             cav = plane_pair(layout, spec["net"], spec.get("ground"),
                              default_esr=spec.get("default_esr_mohm", 15.0) * 1e-3,
-                             default_esl=spec.get("default_esl_nh", 0.8) * 1e-9,
+                             default_esl=(spec["default_esl_nh"] * 1e-9 if spec.get("default_esl_nh") is not None
+                                          else None),
                              decap_values=spec.get("decaps"))
             ports = spec.get("port") or spec.get("ports")
             for port in ([ports] if isinstance(ports, str) else ports):
@@ -842,8 +844,10 @@ def run_project(proj, layout=None, progress=None):
                 if where:
                     _place(res.checks, *where)
                 if target and res.checks[-1].status == "fail":
-                    sg = suggest_decaps(r, port, target * 1e-3, f_lo, f_hi,
-                                        esl=spec.get("default_esl_nh", 0.8) * 1e-9)
+                    loops = sorted(c.esl for c in r.decaps if c.mount and "assumed" not in c.mount)
+                    sg = suggest_decaps(r, port, target * 1e-3, f_lo, f_hi,   # mounted like the best ones there
+                                        esl=(spec["default_esl_nh"] * 1e-9 if spec.get("default_esl_nh") is not None
+                                             else loops[len(loops) // 4] if loops else 0.8e-9))
                     if sg.added:
                         res.checks[-1].detail += "; " + sg.text()
                         r.suggested[port] = sg

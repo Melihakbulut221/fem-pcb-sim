@@ -58,7 +58,10 @@ class _Files:
     def _add(self, name, data):
         head = data[:4096]
         if b"%FS" in head or head.lstrip().startswith(b"M48") or name.lower().endswith(".gbrjob"):
-            self.items[name] = data.decode("latin-1")
+            try:
+                self.items[name] = data.decode("utf-8")
+            except UnicodeDecodeError:
+                self.items[name] = data.decode("latin-1")
 
     def gerbers(self):
         return {n: t for n, t in self.items.items() if "%FS" in t[:4096]
@@ -71,7 +74,7 @@ class _Files:
         for n, t in self.items.items():
             if n.lower().endswith(".gbrjob"):
                 try:
-                    return json.loads(t.encode("latin-1").decode("utf-8", "replace"))
+                    return json.loads(t)
                 except ValueError:
                     return None
         return None
@@ -167,7 +170,7 @@ def _macro_points(body, params):
             continue
         v = [_expr(q, var) for q in line.split(",")]
         code = int(v[0])
-        if len(v) > 1 and v[1] == 0 and code != 7:         # exposure off: a hole in the shape
+        if len(v) > 1 and v[1] == 0 and code not in (6, 7):    # exposure off: a hole in the shape
             continue
         if code == 1 and len(v) >= 5:
             out.append(_rot(_circle(v[3], v[4], v[2]), v[5] if len(v) > 5 else 0.0))
@@ -188,7 +191,11 @@ def _macro_points(body, params):
             box = np.array([[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2],
                             [cx - w / 2, cy + h / 2]])
             out.append(_rot(box, v[6] if len(v) > 6 else 0.0))
-        elif code == 7 and len(v) >= 4:
+        elif code == 22 and len(v) >= 6:                    # line by its lower left corner
+            w, h, x0, y0 = v[2:6]
+            box = np.array([[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]])
+            out.append(_rot(box, v[6] if len(v) > 6 else 0.0))
+        elif code in (6, 7) and len(v) >= 4:
             out.append(_circle(v[1], v[2], v[3]))
     return np.vstack(out) if out else np.zeros((0, 2))
 
@@ -222,15 +229,28 @@ class _Gerber:
         return self.attrs.get(".FileFunction", [])
 
     def _parse(self, text):
-        unit, dec = 1e-3, 6
+        unit, dec, whole, trailing = 1e-3, 6, 4, False
         macros, ap_attr, obj = {}, {}, {}
         cur = None
         x = y = 0.0
         mode, region, dark, quadrant = 1, False, True, True
         contour = []
         in_block = False
+        last_op = None
         num = re.compile(r"([XYIJ])([-+]?\d+)")
         dcode = re.compile(r"D0*(\d+)$")
+        self.zero_flashes = 0
+
+        def text_of(q):
+            """Attribute text with its \\uXXXX escapes undone."""
+            return re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), q)
+
+        def coord(v):
+            if trailing:                                    # trailing zeros left out: pad on the right
+                neg = v.startswith("-")
+                digits = v.lstrip("+-").ljust(whole + dec, "0")
+                return (-1 if neg else 1) * int(digits) / 10 ** dec * unit
+            return int(v) / 10 ** dec * unit
 
         def close():
             if len(contour) >= 3 and dark and not in_block:
@@ -247,13 +267,18 @@ class _Gerber:
             if quadrant:
                 cx, cy = x0 + i, y0 + j
             else:                                           # single quadrant: the signs of I and J are not given
+                if x0 == x1 and y0 == y1:
+                    return [(x1, y1)]                       # no arc at all in this mode
                 best = None
                 for si in (1, -1):
                     for sj in (1, -1):
                         c = (x0 + si * abs(i), y0 + sj * abs(j))
                         err = abs(np.hypot(x0 - c[0], y0 - c[1]) - np.hypot(x1 - c[0], y1 - c[1]))
-                        if best is None or err < best[0]:
-                            best = (err, c)
+                        b0, b1 = np.arctan2(y0 - c[1], x0 - c[0]), np.arctan2(y1 - c[1], x1 - c[0])
+                        sweep = (b0 - b1) % (2 * np.pi) if cw else (b1 - b0) % (2 * np.pi)
+                        key = (round(err / max(unit * 1e-3, 1e-12)) > 2, sweep > np.pi / 2 + 1e-6, err)
+                        if best is None or key < best[0]:
+                            best = (key, c)
                 cx, cy = best[1]
             r = np.hypot(x0 - cx, y0 - cy)
             a0, a1 = np.arctan2(y0 - cy, x0 - cx), np.arctan2(y1 - cy, x1 - cx)
@@ -268,82 +293,86 @@ class _Gerber:
             pts[-1] = (x1, y1)
             return pts
 
+        # comments may hold anything, a % included; they start a command, never sit inside one
+        text = re.sub(r"(?:^|(?<=[*%\n\r]))[ \t]*G0*4(?!\d)[^*]*\*", "", text)
         for ext, cmd in re.findall(r"%([^%]*)%|([^%*]*)\*", text):
             if ext:
                 parts = [q.strip() for q in ext.replace("\n", "").replace("\r", "").split("*") if q.strip()]
                 if not parts:
                     continue
-                head = parts[0]
-                if head.startswith("FS"):
-                    m = re.search(r"X(\d)(\d)", head)
-                    if m:
-                        dec = int(m.group(2))
-                elif head.startswith("MO"):
-                    unit = 25.4e-3 if head[2:4] == "IN" else 1e-3
-                elif head.startswith("AM"):
-                    macros[head[2:]] = [q.strip() for q in ext.split("*")[1:]]
-                elif head.startswith("AD"):
-                    m = re.match(r"ADD0*(\d+)([^,]+),?(.*)$", head)
-                    if not m:
-                        continue
-                    code, tpl, par = int(m.group(1)), m.group(2), m.group(3)
-                    p = [float(q) for q in re.split(r"[xX]", par) if q.strip()] if par else []
-                    ap = {"function": (ap_attr.get(".AperFunction") or [""])[0], "points": None}
-                    if tpl == "C":
-                        ap.update(shape="circle", w=p[0] * unit, h=p[0] * unit)
-                    elif tpl == "R":
-                        ap.update(shape="rect", w=p[0] * unit, h=p[1] * unit)
-                    elif tpl == "O":
-                        ap.update(shape="oval", w=p[0] * unit, h=p[1] * unit)
-                    elif tpl == "P":
-                        ap.update(shape="circle", w=p[0] * unit, h=p[0] * unit)
-                    elif tpl in macros:
-                        pts = _hull(_macro_points(macros[tpl], p)) * unit
-                        if len(pts) >= 3:
-                            lo, hi = pts.min(0), pts.max(0)
-                            ap.update(shape="polygon", w=float(hi[0] - lo[0]), h=float(hi[1] - lo[1]), points=pts)
+                if parts[0].startswith("AM"):                 # a macro: the rest of the block is its body
+                    macros[parts[0][2:]] = [q.strip() for q in ext.split("*")[1:]]
+                    continue
+                for head in parts:
+                    if head.startswith("FS"):
+                        m = re.search(r"X(\d)(\d)", head)
+                        if m:
+                            whole, dec = int(m.group(1)), int(m.group(2))
+                        trailing = head[2:3] == "T"
+                    elif head.startswith("MO"):
+                        unit = 25.4e-3 if head[2:4] == "IN" else 1e-3
+                    elif head.startswith("AD"):
+                        m = re.match(r"ADD0*(\d+)([^,]+),?(.*)$", head)
+                        if not m:
+                            continue
+                        code, tpl, par = int(m.group(1)), m.group(2), m.group(3)
+                        p = [float(q) for q in re.split(r"[xX]", par) if q.strip()] if par else []
+                        ap = {"function": (ap_attr.get(".AperFunction") or [""])[0], "points": None}
+                        if tpl == "C" and p:
+                            ap.update(shape="circle", w=p[0] * unit, h=p[0] * unit)
+                        elif tpl == "R" and len(p) >= 2:
+                            ap.update(shape="rect", w=p[0] * unit, h=p[1] * unit)
+                        elif tpl == "O" and len(p) >= 2:
+                            ap.update(shape="oval", w=p[0] * unit, h=p[1] * unit)
+                        elif tpl == "P" and p:
+                            ap.update(shape="circle", w=p[0] * unit, h=p[0] * unit)
+                        elif tpl in macros:
+                            pts = _hull(_macro_points(macros[tpl], p)) * unit
+                            if len(pts) >= 3:
+                                lo, hi = pts.min(0), pts.max(0)
+                                ap.update(shape="polygon", w=float(hi[0] - lo[0]), h=float(hi[1] - lo[1]), points=pts)
+                            else:
+                                ap.update(shape="circle", w=0.0, h=0.0)
                         else:
                             ap.update(shape="circle", w=0.0, h=0.0)
-                    else:
-                        ap.update(shape="circle", w=0.0, h=0.0)
-                    self.apertures[code] = ap
-                elif head.startswith("TF"):
-                    q = head[2:].split(",")
-                    self.attrs[q[0]] = q[1:]
-                elif head.startswith("TA"):
-                    q = head[2:].split(",")
-                    ap_attr[q[0]] = q[1:]
-                elif head.startswith("TO"):
-                    q = head[2:].split(",")
-                    key = q[0].lstrip(".")
-                    if key == "N":
-                        net = ",".join(q[1:])
-                        obj["N"] = "" if net in ("N/C", "") else net
-                        self.has_nets = True
-                    elif key == "P":
-                        obj["P"] = (q[1] if len(q) > 1 else "", q[2] if len(q) > 2 else "")
-                    elif key == "C":
-                        obj["C"] = q[1] if len(q) > 1 else ""
-                elif head.startswith("TD"):
-                    key = head[2:].lstrip(".")
-                    if not key:
-                        ap_attr.clear()
-                        obj.clear()
-                    else:
-                        ap_attr.pop("." + key, None)
-                        obj.pop(key, None)
-                elif head.startswith("LP"):
-                    dark = head[2:3] != "C"
-                elif head.startswith("SR"):
-                    if re.search(r"X0*([2-9]|\d\d+)|Y0*([2-9]|\d\d+)", head):
-                        self.skipped["repeat"] += 1
-                elif head.startswith("AB"):
-                    in_block = len(head) > 2
-                    if in_block:
-                        self.skipped["block"] += 1
+                        self.apertures[code] = ap
+                    elif head.startswith("TF"):
+                        q = text_of(head[2:]).split(",")
+                        self.attrs[q[0]] = q[1:]
+                    elif head.startswith("TA"):
+                        q = text_of(head[2:]).split(",")
+                        ap_attr[q[0]] = q[1:]
+                    elif head.startswith("TO"):
+                        q = head[2:].split(",")
+                        key = q[0].lstrip(".")
+                        if key == "N":
+                            net = text_of(",".join(q[1:]))
+                            obj["N"] = "" if net in ("N/C", "") else net
+                            self.has_nets = True
+                        elif key == "P":
+                            obj["P"] = (text_of(q[1]) if len(q) > 1 else "", text_of(q[2]) if len(q) > 2 else "")
+                        elif key == "C":
+                            obj["C"] = text_of(q[1]) if len(q) > 1 else ""
+                    elif head.startswith("TD"):
+                        key = head[2:].lstrip(".")
+                        if not key:
+                            ap_attr.clear()
+                            obj.clear()
+                        else:
+                            ap_attr.pop("." + key, None)
+                            obj.pop(key, None)
+                    elif head.startswith("LP"):
+                        dark = head[2:3] != "C"
+                    elif head.startswith("SR"):
+                        if re.search(r"X0*([2-9]|\d\d+)|Y0*([2-9]|\d\d+)", head):
+                            self.skipped["repeat"] += 1
+                    elif head.startswith("AB"):
+                        in_block = len(head) > 2
+                        if in_block:
+                            self.skipped["block"] += 1
                 continue
             cmd = cmd.strip().replace("\n", "").replace("\r", "")
-            if not cmd or cmd.startswith("G04"):
+            if not cmd:
                 continue
             while True:                                      # leading G codes, possibly glued to coordinates
                 m = re.match(r"G0*(\d+)", cmd)
@@ -375,10 +404,12 @@ class _Gerber:
             if d is not None and d >= 10 and not body:
                 cur = d
                 continue
-            vals = {k: int(v) / 10 ** dec * unit for k, v in num.findall(body)}
+            vals = {k: coord(v) for k, v in num.findall(body)}
             nx, ny = vals.get("X", x), vals.get("Y", y)
             if d is None:
-                d = 1 if vals else None                      # deprecated: operation code is modal
+                d = last_op if vals else None                # deprecated: the operation code is modal
+            elif d in (1, 2, 3):
+                last_op = d
             if d == 2:
                 if region:
                     close()
@@ -404,54 +435,101 @@ class _Gerber:
                 else:
                     ref, pin = obj.get("P", (obj.get("C", ""), ""))
                     self.flashes.append((obj.get("N", ""), nx, ny, cur, ref, pin))
+                    if self.apertures.get(cur, {"w": 0.0})["w"] <= 0:
+                        self.zero_flashes += 1
             x, y = nx, ny
 
 
 def _drill_hits(text):
     """(x, y, diameter, plated) of every hit of an Excellon file."""
     unit, tools, cur, out = 1e-3, {}, None, []
-    plated = "NPTH" not in text[:2000].upper().replace("NONPLATED", "NPTH")
+    file_plated = "TF.FileFunction,NonPlated" not in text[:4000]
+    tool_plated, pending = {}, None
+    fmt, pad_right = None, False                           # (integer, decimal) digits; trailing zeros left out
     header = True
     x = y = 0.0
+
+    def val(s):
+        if "." in s:
+            return float(s) * unit
+        whole, dec = fmt or ((2, 4) if unit != 1e-3 else (3, 3))
+        neg = s.startswith("-")
+        digits = s.lstrip("+-")
+        if pad_right:
+            digits = digits.ljust(whole + dec, "0")
+        return (-1 if neg else 1) * int(digits or "0") / 10 ** dec * unit
+
+    def point(tok):
+        nonlocal x, y
+        got = dict(re.findall(r"([XY])([-+]?[\d.]+)", tok))
+        if "X" in got:
+            x = val(got["X"])
+        if "Y" in got:
+            y = val(got["Y"])
+        return bool(got)
+
+    def hit():
+        out.append((x, y, tools.get(cur, 0.0), tool_plated.get(cur, file_plated)))
     for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
         if line.startswith(";"):
-            if "NonPlated" in line or "NPTH" in line:
-                if "TF.FileFunction" in line:
-                    plated = False
+            m = re.search(r"FILE_FORMAT\s*=\s*(\d+)\s*:\s*(\d+)", line)
+            if m:
+                fmt = (int(m.group(1)), int(m.group(2)))
+            if "TA.AperFunction" in line:
+                pending = "NonPlated" not in line
             continue
-        if line.startswith("METRIC") or line == "M71":
-            unit = 1e-3
-        elif line.startswith("INCH") or line == "M72":
-            unit = 25.4e-3
-        m = re.match(r"^T0*(\d+).*?C([\d.]+)", line)
-        if m:
+        up = line.upper()
+        if up.startswith("METRIC") or up.startswith("INCH") or up in ("M71", "M72"):
+            unit = 1e-3 if up.startswith("METRIC") or up == "M71" else 25.4e-3
+            if ",LZ" in up:                                 # leading zeros kept, so the trailing ones are missing
+                pad_right = True
+            elif ",TZ" in up:
+                pad_right = False
+            m = re.search(r",(0+)\.(0+)", up)
+            if m:
+                fmt = (len(m.group(1)), len(m.group(2)))
+            continue
+        m = re.match(r"^T0*(\d+).*?C([\d.]+)", up)
+        if m:                                               # a tool definition
             tools[int(m.group(1))] = float(m.group(2)) * unit
+            if pending is not None:
+                tool_plated[int(m.group(1))] = pending
+                pending = None
             continue
-        if line in ("%", "M95"):
+        if up in ("%", "M95"):
             header = False
             continue
-        m = re.match(r"^T0*(\d+)$", line)
-        if m:
+        m = re.match(r"^T0*(\d+)", up)
+        if m:                                               # a tool selection, possibly with feed and speed
             cur = int(m.group(1))
             continue
-        if header and not re.match(r"^[XY]", line):
+        if header and not re.match(r"^[XYR]", up):
             continue
-        if "G85" in line:                                   # a routed slot: its two ends
-            line = line.split("G85")[0]
-        got = dict(re.findall(r"([XY])([-+]?[\d.]+)", line))
-        if not got or cur is None:
+        if re.match(r"^(G0?[0-3](?!\d)|M1[5-7])", up):      # routing moves are not holes
+            point(re.sub(r"^G0?[0-3]", "", up))
             continue
-
-        def val(s):
-            if "." in s:
-                return float(s) * unit
-            return int(s) * (1e-6 if unit == 1e-3 else 25.4e-7)       # 3.3 metric, 2.4 inch
-        x = val(got["X"]) if "X" in got else x
-        y = val(got["Y"]) if "Y" in got else y
-        out.append((x, y, tools.get(cur, 0.0), plated))
+        if cur is None:
+            continue
+        m = re.match(r"^R(\d+)(.*)$", up)
+        if m:                                               # repeat the last hole with an offset
+            step = dict(re.findall(r"([XY])([-+]?[\d.]+)", m.group(2)))
+            dx, dy = val(step.get("X", "0.0")), val(step.get("Y", "0.0"))
+            for _ in range(int(m.group(1))):
+                x, y = x + dx, y + dy
+                hit()
+            continue
+        if "G85" in up:                                     # a slot: both of its ends
+            a, b = up.split("G85", 1)
+            if point(a):
+                hit()
+            if point(b):
+                hit()
+            continue
+        if point(up):
+            hit()
     return out
 
 
@@ -623,6 +701,9 @@ def read_gerber(path):
     elif via_pads and sum(drill_at(v["x"], v["y"]) > 0 for v in via_pads.values()) < 0.5 * len(via_pads):
         lay.warnings.append("the drill file does not line up with the via pads (another origin or number format?): "
                             "holes without a hit are guessed from the pad sizes")
+    lost = sum(g.zero_flashes for _, g in copper)
+    if lost:
+        lay.warnings.append(f"{lost} flashes use an aperture whose shape could not be read and are left out")
     if skipped["clear"]:
         lay.warnings.append(f"{skipped['clear']} clear-polarity objects are left out: copper they cut away is "
                             "still counted")

@@ -12,13 +12,27 @@ point-to-point nets; nets with more than two pads are named in a warning.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from fnmatch import fnmatchcase
+from fnmatch import fnmatchcase as _fn
 
 import numpy as np
 
 from .zscan import ImpedanceScan
 
 C0 = 299792458.0
+
+
+def fnmatchcase(name, pattern):
+    """Shell pattern, or the name itself (bus names like ``D[0]`` are not patterns)."""
+    return name == pattern or _fn(name, pattern)
+
+
+def on_via(t, v, slack=20e-6):
+    """Where a track touches a via: the parameter 0..1 along the track, or None."""
+    dx, dy = t.x1 - t.x0, t.y1 - t.y0
+    l2 = dx * dx + dy * dy
+    u = 0.0 if l2 <= 0 else min(1.0, max(0.0, ((v.x - t.x0) * dx + (v.y - t.y0) * dy) / l2))
+    px, py = t.x0 + u * dx, t.y0 + u * dy
+    return u if (px - v.x) ** 2 + (py - v.y) ** 2 <= (0.5 * v.size + slack) ** 2 else None
 
 
 @dataclass
@@ -64,9 +78,7 @@ def _via_runs(layout, net, tracks):
     for v in layout.vias:
         if v.net != net:
             continue
-        r2 = (0.5 * v.size + 20e-6) ** 2
-        zs = {z[t.layer] for t in tracks if t.layer in z and
-              min((t.x0 - v.x) ** 2 + (t.y0 - v.y) ** 2, (t.x1 - v.x) ** 2 + (t.y1 - v.y) ** 2) <= r2}
+        zs = {z[t.layer] for t in tracks if t.layer in z and on_via(t, v) is not None}
         if len(zs) >= 2:
             out.append((max(zs) - min(zs), v.x, v.y))
     return out
@@ -83,13 +95,13 @@ def match_groups(layout, groups, scan_result=None, refine=0.5):
     for g in groups:
         ns = g["nets"]
         pats += [ns] if isinstance(ns, str) else list(ns)
-    have = scan_result.nets if scan_result is not None else {}
     all_nets = layout.nets
     wanted = sorted({n for n in all_nets if n and any(fnmatchcase(n, p) for p in pats)})
-    if any(n not in have for n in wanted):
-        scan_result = ImpedanceScan(layout, nets=wanted, refine=refine).run()
+    if wanted:                                              # every piece counts here, however short
+        scan_result = ImpedanceScan(layout, nets=wanted, refine=refine, min_length=1e-9).run()
+    segments = scan_result.segments if wanted else []
     segs = {}
-    for s in scan_result.segments:
+    for s in segments:
         segs.setdefault(s.net, []).append(s)
     diel = [l.eps_r for l in layout.stackup if l.kind == "dielectric"] or [4.3]
     v_barrel = C0 / np.sqrt(float(np.mean(diel)))

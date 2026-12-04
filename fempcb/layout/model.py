@@ -142,6 +142,8 @@ class Layout:
             self.stackup.append(StackLayer(nm, "copper", copper))
             if k < n - 1:
                 self.stackup.append(StackLayer(f"dielectric {k + 1}", "dielectric", gap))
+        if n == 1:                                          # a single-sided board still has its laminate
+            self.stackup.append(StackLayer("dielectric 1", "dielectric", board_thickness - copper))
         self.warnings.append("file has no stackup: assumed evenly spaced FR-4, 35 um copper")
 
     # ---------------------------------------------------------------- nets

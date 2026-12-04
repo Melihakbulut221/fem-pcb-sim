@@ -204,7 +204,7 @@ class ImpedanceScan:
             return False
         if self.patterns is None:
             return True
-        return any(fnmatch.fnmatchcase(net, p) for p in self.patterns)
+        return any(net == p or fnmatch.fnmatchcase(net, p) for p in self.patterns)
 
     def _solve(self, layer, width, ref_up, ref_down, gap=None):
         key = (layer, round(width * 1e7), ref_up, ref_down, None if gap is None else round(gap * 1e7))
