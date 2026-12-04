@@ -17,7 +17,7 @@ names = {"dc_+3V3": "demo_dc", "dc_GND (return of +3V3)": "demo_return", "therma
 for key, png in figs.items():
     name = names.get(key)
     if name is None:
-        for prefix, n in (("pdn", "demo_pdn"), ("tol", "demo_tolerance"), ("chan", "demo_channel")):
+        for prefix, n in (("pdn", "demo_pdn"), ("tol", "demo_tolerance"), ("chan_0", "demo_channel"), ("eye_0", "demo_eye")):
             if key.startswith(prefix):
                 name = n
     if name:

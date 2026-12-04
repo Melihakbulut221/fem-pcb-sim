@@ -16,6 +16,7 @@ temperatures degrees Celsius, everything else SI.
   "impedance": { ... },
   "channels": [ ... ],
   "crosstalk": { ... },
+  "timing": [ ... ],
   "pdn": [ ... ]
 }
 ```
@@ -133,6 +134,15 @@ minus that of the partner's, between the pads of the same two parts (or
 `from_n`, `to_n`). Vias of a pair are still single vias. The route must be made of tracks; a net that is connected through
 a copper pour is refused.
 
+With `"bitrate_gbps": 5` an entry also gets an eye diagram: a PRBS7 pattern
+with Gaussian edges (`rise_time_ps`, default a quarter of the bit period) is
+sent through the S-parameters of the route and the received wave is folded
+at the bit period. `min_eye_height_percent` checks the inner opening as a
+share of the swing, `min_eye_width_ui` its width at the middle level. It is
+the eye of the route alone: matched driver and receiver, no package, no
+crosstalk, no jitter, no equalisation. `fempcb netsp ... --bitrate 5 --eye
+eye.png` does the same from the command line.
+
 ## `crosstalk`
 
 ```json
@@ -150,6 +160,25 @@ report lists the twenty strongest pairs with their place on the board. A victim 
 aggressors also gets the sum, the bound for all of them switching together. The two
 nets of a differential pair are not aggressors of each other. Runs with no
 reference plane under them are left out and counted in a warning.
+
+## `timing`
+
+```json
+[ { "name": "DDR byte 0", "nets": ["DDR_DQ[0-7]", "DDR_DQS0_*"], "max_skew_ps": 10 },
+  { "name": "USB", "nets": ["USB_P", "USB_N"], "max_skew_ps": 5 } ]
+```
+
+Each entry is a group of nets that must arrive together. The delay of a net
+is added up over its routed tracks, every segment at the speed of its own
+cross-section (an outer-layer track is faster than an inner one, so equal
+lengths are not equal delays), plus the via barrels between the layers its
+tracks change on. The check is the spread between the slowest and the fastest
+net of the group against `max_skew_ps`; without a limit the spread is only
+reported. The report lists every net with its delay and the length of track
+on its main layer that would bring it level with the slowest. The whole
+routed copper of a net is counted, so a net with branches or more than two
+pads is named in a warning. `fempcb match board --nets 'DDR_DQ*'` prints the
+same table without a project.
 
 ## `pdn`
 

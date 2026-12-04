@@ -851,3 +851,70 @@ def test_unfilled_zone_warning(tmp_path):
     path.write_text(text[:a] + text[b + 1:])
     lay = read_layout(str(path))
     assert any("not filled" in w for w in lay.warnings)
+
+
+def test_delay_matching_counts_layer_speed_and_via_barrels():
+    from fempcb.match import match_groups
+    cu, er = 35e-6, 4.1
+    lay = Layout("match")
+    lay.stackup = [StackLayer("F.Cu", "copper", cu), StackLayer("d1", "dielectric", 0.11e-3, er, 0.02),
+                   StackLayer("In1.Cu", "copper", cu), StackLayer("d2", "dielectric", 1.2e-3, er, 0.02),
+                   StackLayer("In2.Cu", "copper", cu), StackLayer("d3", "dielectric", 0.11e-3, er, 0.02),
+                   StackLayer("B.Cu", "copper", cu)]
+    lay.outline = [rect(0, 0, 80, 20)]
+    lay.polygons.append(Polygon("In1.Cu", "GND", rect(0, 0, 80, 20)))
+    lay.polygons.append(Polygon("In2.Cu", "GND", rect(0, 0, 80, 20)))
+    w = 0.2e-3
+    lay.tracks.append(Track("F.Cu", "D0", 10 * MM, 5 * MM, 60 * MM, 5 * MM, w))
+    lay.tracks.append(Track("F.Cu", "D1", 10 * MM, 10 * MM, 30 * MM, 10 * MM, w))
+    lay.tracks.append(Track("B.Cu", "D1", 30 * MM, 10 * MM, 60 * MM, 10 * MM, w))
+    lay.vias.append(Via("D1", 30 * MM, 10 * MM, 0.5e-3, 0.25e-3, ("F.Cu", "B.Cu")))
+    lay.vias.append(Via("D1", 60 * MM, 10 * MM, 0.5e-3, 0.25e-3, ("F.Cu", "B.Cu")))      # test point: no layer change
+    lay.tracks.append(Track("F.Cu", "D2", 10 * MM, 15 * MM, 55 * MM, 15 * MM, w))
+    g = match_groups(lay, [{"name": "bus", "nets": "D?", "max_skew": 10e-12}])[0]
+    by = {n.net: n for n in g.nets}
+    eps = presets.microstrip(w, 0.11e-3, er, cu, 0.02).solve(refine=0.5).eps_eff
+    c0 = 299792458.0
+    assert by["D0"].delay == pytest.approx(50e-3 * np.sqrt(eps) / c0, rel=0.02)
+    h = lay.layer_z()["B.Cu"] - lay.layer_z()["F.Cu"]
+    assert by["D1"].vias == 1 and by["D1"].via_length == pytest.approx(h)
+    assert by["D1"].delay - by["D0"].delay == pytest.approx(h * np.sqrt(er) / c0, rel=0.05)   # same track, one barrel
+    assert g.nets[0].net == "D1" and g.nets[-1].net == "D2"
+    assert by["D2"].add_length == pytest.approx(5e-3 + h * np.sqrt(er / eps), rel=0.03)
+    assert g.spread > g.max_skew
+    proj = {"board": "x", "timing": [{"name": "bus", "nets": "D?", "max_skew_ps": 10}]}
+    r = run_project(proj, layout=lay)
+    c = [c for c in r.checks if c.group == "timing"][0]
+    assert c.status == "fail" and "D2" in c.detail and c.at is not None
+    assert r.to_dict()["timing"][0]["nets"][0]["net"] == "D1"
+    assert "Delay matching" in html_report(r)
+
+
+def test_eye_of_ideal_and_single_pole_channels():
+    from fempcb.eye import eye_diagram
+    e = eye_diagram(lambda f: np.exp(-2j * np.pi * f * 3.3e-9), 1e9, rise_time=0.1e-9)
+    assert e.height == pytest.approx(1.0, abs=1e-3) and e.width == pytest.approx(1.0, abs=0.02)
+    assert e.delay == pytest.approx(3.3e-9, abs=0.04e-9)
+    for tau in (0.2e-9, 0.4e-9, 0.7e-9):                    # RC low-pass: worst case is 1 - 2 exp(-T / tau)
+        e = eye_diagram(lambda f: 1 / (1 + 2j * np.pi * f * tau), 1e9, rise_time=0.01e-9)
+        assert e.height == pytest.approx(1 - 2 * np.exp(-1e-9 / tau), abs=0.02)
+        assert 0.5 < e.width <= 1.0
+    shut = eye_diagram(lambda f: 1 / (1 + 2j * np.pi * f * 3e-9), 1e9)
+    assert shut.height < 0 and shut.width == 0.0
+
+
+def test_eye_of_a_routed_net_in_a_project(tmp_path):
+    from fempcb.cli import main as cli
+    r = run_project(os.path.join(os.path.dirname(__file__), "..", "examples", "demo", "demo.fempcb.json"))
+    eyes = {c.name: c for c in r.checks if "eye height" in c.name}
+    assert len(eyes) == 2 and all(c.status == "pass" and 90 < c.value <= 100.5 for c in eyes.values())
+    d = r.to_dict()
+    assert d["channels"][0]["eye"]["height_percent"] > 90 and d["timing"][0]["spread_ps"] < 5
+    html = html_report(r)
+    assert "eye diagram" in html and "Delay matching" in html
+    png = tmp_path / "eye.png"
+    board = os.path.join(os.path.dirname(__file__), "..", "examples", "demo", "demo_board.hyp")
+    assert cli(["netsp", board, "--net", "CLK", "--from", "U2.6", "--to", "U3.3", "--bitrate", "20",
+                "--eye", str(png)]) == 0
+    assert png.stat().st_size > 5000
+    assert cli(["match", board, "--nets", "USB_*", "--max-skew", "5"]) == 0

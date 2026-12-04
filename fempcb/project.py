@@ -87,6 +87,7 @@ class ProjectResult:
     channels: list = field(default_factory=list, repr=False)  # (NetPathResult, spec)
     tolerance: dict = field(default_factory=dict, repr=False)  # net -> ToleranceResult
     crosstalk: object = field(default=None, repr=False)      # CrosstalkResult
+    timing: list = field(default_factory=list, repr=False)   # GroupResult
     checks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     timings: dict = field(default_factory=dict)
@@ -138,6 +139,10 @@ class ProjectResult:
                                          for k, sg in r.suggested.items()}}
         d["channels"] = [{"net": r.net, "partner": r.partner, "z_ref_ohm": r.z_ref,
                           "skew_ps": r.skew * 1e12 if r.partner else None,
+                          "eye": None if r.eye is None else {"bitrate_bps": r.eye.bitrate,
+                                                             "rise_time_ps": r.eye.rise_time * 1e12,
+                                                             "height_percent": 100 * r.eye.height,
+                                                             "width_ui": r.eye.width},
                           "from": r.start, "to": r.end, "length_mm": r.length / MM,
                           "delay_ps": r.delay * 1e12, "frequency_hz": [float(f) for f in r.freqs],
                           "insertion_loss_db": [float(v) for v in r.insertion_loss_db()],
@@ -154,6 +159,12 @@ class ProjectResult:
                                              "k_backward": c.k_next, "near_end_percent": 100 * c.next,
                                              "far_end_percent": 100 * c.fext, "x_mm": c.x / MM, "y_mm": c.y / MM}
                                             for c in self.crosstalk.couplings[:200]]}
+        if self.timing:
+            d["timing"] = [{"name": g.name, "spread_ps": g.spread * 1e12,
+                            "nets": [{"net": n.net, "length_mm": n.length / MM, "vias": n.vias,
+                                      "delay_ps": n.delay * 1e12, "behind_ps": n.behind * 1e12,
+                                      "add_length_mm": n.add_length / MM} for n in g.nets]}
+                           for g in self.timing]
         for net, t in self.tolerance.items():
             d["tolerance"][net] = {"layer": t.layer, "width_um": t.width * 1e6,
                                    "gap_um": None if t.gap is None else t.gap * 1e6,
@@ -539,6 +550,18 @@ def run_project(proj, layout=None, progress=None):
                                 z_ref=spec.get("z_ref", 50.0), scan=scan)
             res.channels.append((r, spec))
             g = f"channel {spec['net']}"
+            if spec.get("bitrate_gbps"):
+                from .eye import eye_diagram
+
+                def s21(f, spec=spec, zr=r.z_ref):
+                    if spec.get("partner"):
+                        q = pair_sparams(layout, spec["net"], spec["partner"], spec["from"], spec["to"], f, z_ref=zr,
+                                         scan=scan, start_n=spec.get("from_n"), end_n=spec.get("to_n"))
+                    else:
+                        q = net_sparams(layout, spec["net"], spec["from"], spec["to"], f, z_ref=zr, scan=scan)
+                    return q.s[:, 1, 0]
+                rt = spec.get("rise_time_ps")
+                r.eye = eye_diagram(s21, spec["bitrate_gbps"] * 1e9, rt * 1e-12 if rt else None, delay_hint=r.delay)
             band = freqs <= f_hi
             if r.partner:
                 _check(res.checks, g, "skew inside the pair", abs(r.skew) * 1e12, spec.get("max_skew_ps"), "ps",
@@ -548,6 +571,13 @@ def run_project(proj, layout=None, progress=None):
             _check(res.checks, g, f"return loss up to {f_hi / 1e9:g} GHz", float(r.return_loss_db()[band].min()),
                    spec.get("min_return_loss_db"), "dB", "", lower=True)
             _check(res.checks, g, "delay", r.delay * 1e12, spec.get("max_delay_ps"), "ps")
+            if r.eye is not None:
+                e = r.eye
+                _check(res.checks, g, f"eye height at {e.bitrate / 1e9:g} Gbit/s", 100 * e.height,
+                       spec.get("min_eye_height_percent"), "%",
+                       f"share of the swing, {e.rise_time * 1e12:.0f} ps edges, channel alone", lower=True)
+                _check(res.checks, g, f"eye width at {e.bitrate / 1e9:g} Gbit/s", e.width,
+                       spec.get("min_eye_width_ui"), "UI", "", lower=True)
             if r.stubs:
                 q = r.worst_stub
                 f_min = float(spec.get("min_stub_resonance_hz", 3.0 * f_hi))
@@ -595,6 +625,33 @@ def run_project(proj, layout=None, progress=None):
                                 f"rise time {xr.rise_time * 1e12:g} ps, gaps up to {xp.get('max_gap_mm', 0.5):g} mm"))
         res.warnings += [f"crosstalk: {w}" for w in xr.warnings]
         res.timings["crosstalk"] = time.time() - t0
+
+    # ---- delay matching
+    if proj.get("timing"):
+        from .match import match_groups
+        t0 = time.time()
+        say("comparing the delays of matched nets")
+        groups = [{"name": g.get("name"), "nets": g["nets"],
+                   "max_skew": g["max_skew_ps"] * 1e-12 if g.get("max_skew_ps") is not None else None}
+                  for g in proj["timing"]]
+        res.timing = match_groups(layout, groups, res.zscan, refine=(zp or {}).get("refine", 0.5))
+        for g in res.timing:
+            if g.nets:
+                slow, fast = g.nets[0], g.nets[-1]
+                detail = (f"{slow.net} {slow.delay * 1e12:.1f} ps, {fast.net} {fast.delay * 1e12:.1f} ps"
+                          if len(g.nets) > 1 else "one net only")
+                if g.max_skew is None:
+                    res.checks.append(Check("timing", f"{g.name}: delay spread", g.spread * 1e12, None, "ps",
+                                            "info", detail))
+                else:
+                    _check(res.checks, "timing", f"{g.name}: delay spread", g.spread * 1e12, g.max_skew * 1e12,
+                           "ps", detail)
+                    if res.checks[-1].status == "fail":
+                        res.checks[-1].detail += (f"; {fast.add_length / MM:.2f} mm more track on {fast.layer} "
+                                                  f"for {fast.net} would close it")
+                        _place(res.checks, fast.x, fast.y, fast.layer)
+            res.warnings += [f"timing {g.name}: {w}" for w in g.warnings]
+        res.timings["timing"] = time.time() - t0
 
     # ---- plane impedance
     if proj.get("pdn"):
@@ -717,4 +774,14 @@ def starter_project(board_path, layout=None):
     if pairs:
         proj["impedance"] = {"targets": [{"nets": pairs[:8], "zdiff": 100.0, "tolerance_percent": 10.0}]}
         proj["crosstalk"] = {"nets": pairs[:8], "rise_time_ps": 200.0, "max_percent": 5.0}
+        from .zscan import pair_partner
+        done, groups = set(), []
+        for n in pairs[:8]:
+            q = pair_partner(n, layout.nets)
+            if q and q not in done and n not in done and any(t.net == q for t in layout.tracks):
+                done |= {n, q}
+                groups.append({"name": os.path.commonprefix([n, q]).rstrip("_-.") or n, "nets": sorted([n, q]),
+                               "max_skew_ps": 5.0})
+        if groups:
+            proj["timing"] = groups
     return proj

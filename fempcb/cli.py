@@ -105,6 +105,10 @@ def _layout_parsers(sub):
     p.add_argument("--rise", type=float, default=1000.0, help="aggressor rise time, ps")
     p.add_argument("--max-gap", type=float, default=0.5, help="largest edge-to-edge gap looked at, mm")
     p.add_argument("--limit", type=int, default=25, help="rows to print")
+    p = sub.add_parser("match", help="delay spread of a group of nets (bus, pair)")
+    p.add_argument("board")
+    p.add_argument("--nets", action="append", required=True, help="net name pattern, e.g. 'DDR_D*' (repeatable)")
+    p.add_argument("--max-skew", type=float, help="allowed spread, ps")
     p = sub.add_parser("pdnz", help="impedance of a power plane with its decoupling capacitors")
     p.add_argument("board")
     p.add_argument("--net", required=True)
@@ -127,6 +131,9 @@ def _layout_parsers(sub):
     p.add_argument("--points", type=int, default=400)
     p.add_argument("--out", help="Touchstone .s2p file to write")
     p.add_argument("--plot", help="PNG of insertion and return loss")
+    p.add_argument("--bitrate", type=float, help="bit rate in Gbit/s: adds the eye of the route (PRBS7)")
+    p.add_argument("--rise", type=float, help="driver rise time for the eye, ps (default a quarter bit)")
+    p.add_argument("--eye", help="PNG of the eye diagram")
     p = sub.add_parser("synth", help="track width for a target impedance on the board's stackup")
     p.add_argument("board")
     p.add_argument("--layer", required=True)
@@ -292,6 +299,15 @@ def _cmd_xtalk(a):
     return 0
 
 
+def _cmd_match(a):
+    from .layout import read_layout
+    from .match import match_groups
+    g = match_groups(read_layout(a.board), [{"nets": a.nets, "max_skew": a.max_skew * 1e-12
+                                             if a.max_skew is not None else None}])[0]
+    print(g.summary())
+    return 1 if g.max_skew is not None and g.spread > g.max_skew else 0
+
+
 def _cmd_pdnz(a):
     from .layout import read_layout
     from .planepair import plane_pair, port_at
@@ -319,6 +335,20 @@ def _cmd_netsp(a):
     else:
         r = net_sparams(lay, a.net, a.start, a.end, freqs, z_ref=a.zref or 50.0)
     print(r.summary())
+    if a.bitrate:
+        from .eye import eye_diagram
+
+        def s21(f):
+            q = (pair_sparams(lay, a.net, a.partner, a.start, a.end, f, z_ref=r.z_ref) if a.partner else
+                 net_sparams(lay, a.net, a.start, a.end, f, z_ref=r.z_ref))
+            return q.s[:, 1, 0]
+        e = eye_diagram(s21, a.bitrate * 1e9, a.rise * 1e-12 if a.rise else None, delay_hint=r.delay)
+        print("  " + e.summary())
+        if a.eye:
+            from . import viz
+            with open(a.eye, "wb") as fh:
+                fh.write(viz.fig_eye(e, a.net))
+            print(f"wrote {a.eye}")
     if a.out:
         write_touchstone(a.out, freqs, r.s, r.z_ref)
         print(f"wrote {a.out}")
@@ -381,7 +411,7 @@ def _cmd_gui(a):
 
 
 _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
-                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk,
+                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk, "match": _cmd_match,
                 "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare, "netsp": _cmd_netsp}
 
 

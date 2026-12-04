@@ -9,7 +9,8 @@ comes in and where it goes, and get one report that answers:
 | How hot does the board get? | layered heat conduction through the real copper of each layer, convection, radiation, chassis contacts | temperature maps, junction temperatures; copper loss and temperature solved together |
 | Are the tracks the impedance they should be? | 2-D field solve of the cross-section each track really has, from the board's own stackup | Z0 / Zdiff per net, delay, length with no reference plane, length over a plane split |
 | Will the impedance survive manufacturing? | response to etch, dielectric, permittivity and copper tolerances | 3-sigma range and yield |
-| What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as coaxial sections with their open stubs, cascaded | insertion loss, return loss, delay, via stub resonance, Touchstone `.s2p`; differential pairs as their odd mode, with the skew inside the pair |
+| What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as coaxial sections with their open stubs, cascaded | insertion loss, return loss, delay, via stub resonance, Touchstone `.s2p`; differential pairs as their odd mode, with the skew inside the pair; the eye diagram at a bit rate |
+| Do the nets of a bus arrive together? | delay of each net over its tracks, each segment at the speed of its own layer, plus the via barrels | spread of the group against a limit, and the track each fast net needs |
 | Which tracks disturb each other? | parallel runs of different nets found on every layer, each solved as a coupled line on the stackup | near-end and far-end noise per victim for a given rise time |
 | Is the power plane quiet? | 2-D Helmholtz cavity of the plane pair with the decoupling capacitors | impedance against frequency, anti-resonances, check against a target, and the capacitors that would meet it |
 
@@ -61,7 +62,7 @@ The demo is a 60 × 40 mm four-layer board with seven faults planted in it. The
 report finds them:
 
 ```text
-fempcb demo board: FAIL (23 of 32 checks pass)
+fempcb demo board: FAIL (28 of 37 checks pass)
   rail +3V3
     [PASS] voltage drop at U3: 0.1722 % (limit 3 %) - 5.7 mV of 3.3 V
     [FAIL] current density: 25.41 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm
@@ -87,12 +88,16 @@ fempcb demo board: FAIL (23 of 32 checks pass)
   channel CLK
     [PASS] insertion loss up to 3 GHz: 0.8477 dB (limit 1.5 dB) - U2.6 to U3.3, 69.8 mm
     [PASS] return loss up to 3 GHz: 39.46 dB (limit 15 dB)
+    [PASS] eye height at 2 Gbit/s: 96.32 % (limit 70 %) - share of the swing, 150 ps edges, channel alone
   channel USB_P
     [PASS] skew inside the pair: 0.5268 ps (limit 5 ps) - USB_P is +0.10 mm against USB_N
     [PASS] insertion loss up to 2.5 GHz: 0.3965 dB (limit 1.5 dB) - J2.1 to U2.4, 39.8 mm
     [PASS] return loss up to 2.5 GHz: 27.6 dB (limit 15 dB)
+    [PASS] eye height at 0.48 Gbit/s: 99.26 % (limit 80 %) - share of the swing, 521 ps edges, channel alone
   crosstalk
     [FAIL] CLK from RST: 2.856 % (limit 2 %) - near end, 11.2 mm side by side at 0.20 mm on F.Cu
+  timing
+    [PASS] USB: delay spread: 0.5619 ps (limit 5 ps) - USB_P 224.3 ps, USB_N 223.8 ps
   plane impedance +3V3
     [FAIL] |Z| at U2 up to 200 MHz: 367.6 mohm (limit 165 mohm) - worst at 196 MHz; 1 x 22 nF, 1 x 10 nF, 1 x 4.7 nF beside U2 would bring it to 164 mohm
 ```
@@ -109,6 +114,7 @@ The full page it writes: [docs/demo_report.html](docs/demo_report.html)
 | ![temperature](docs/img/demo_thermal.png) | ![plane impedance](docs/img/demo_pdn.png) |
 | ![track impedance](docs/img/demo_zscan.png) | ![tolerance](docs/img/demo_tolerance.png) |
 | ![warm-up](docs/img/demo_transient.png) | ![routed net](docs/img/demo_channel.png) |
+| ![eye diagram](docs/img/demo_eye.png) | ![ground return](docs/img/demo_return.png) |
 
 ## Your own board
 
@@ -156,6 +162,7 @@ board looks like before any number is filled in. The project format is described
 | `fempcb synth board --layer In2.Cu --zdiff 100 --gap 0.15 --tolerance` | width for a target impedance on this stackup, with the manufacturing spread |
 | `fempcb netsp board --net CLK --from U2.6 --to U7.3 --out clk.s2p` | S-parameters of the route of a net between two pads; `--partner USB_N` for a differential pair (Sdd, skew) |
 | `fempcb xtalk board --nets 'USB_*' --rise 200` | crosstalk from tracks that run beside the named nets |
+| `fempcb match board --nets 'DDR_DQ*' --max-skew 10` | delay of each net of a group and the spread between them |
 | `fempcb pdnz board --net +3V3 --port U1` | plane impedance with the capacitors on the net |
 | `fempcb compare old.json new.json` | what changed between two runs (two board revisions); exit code 1 if a check got worse |
 | `fempcb convert board out.hyp` | write HyperLynx `.hyp` or Altium `.PcbDoc` |
@@ -242,7 +249,7 @@ position.
 
 ## Validation
 
-`pytest` runs 91 tests. Those with a closed-form reference:
+`pytest` runs 94 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -253,6 +260,8 @@ position.
 | 0.2 and 0.5 mm tracks at 0°, 30°, 45°, two grid pitches | ρ L / (W t) | 5 % |
 | 1 mm wide poured strip at 0°, 30°, 45°, three grid pitches | ρ L / (W t) | 4 % |
 | KiCad 7 file, the same in KiCad 10 syntax, and its IPC-2581 and ODB++ exports by KiCad | same nets, pads, stackup; DC drop of a routed track with a via against ρ L / (W t) | 6 % |
+| Eye height of a single-pole channel at 1 Gbit/s | 1 − 2·exp(−T/τ) | 0.02 of the swing |
+| Delay of a net through a via against the same net on one layer | barrel length at the dielectric's speed | 5 % |
 | Near-end and far-end crosstalk coefficients of a coupled microstrip | the four-port modal solution of the same pair at slow edges | 3 % |
 | Differential route of a pair (Sdd21) | S31 − S41 of the four-port coupled line | 0.02 in magnitude |
 | Via stub notch in the insertion loss of a route | quarter-wave frequency c / (4 l √εr) | 1 % |
@@ -289,6 +298,8 @@ repository yet.
   assumed anti-pad, with the unused barrel as an open stub; pad capacitance
   and coupling to neighbouring nets are left out. Reference planes are found from the copper
   under the track; a pair is recognised by `_P/_N`, `+/-` or `DP/DM` names.
+- The eye diagram is that of the route alone: linear, matched at both ends,
+  PRBS7, no package, crosstalk, jitter or equalisation.
 - Crosstalk is the first-order sum over parallel runs on one layer, for a
   matched victim and one aggressor at a time: no broadside coupling between
   layers, no reflections, no summing of several aggressors.

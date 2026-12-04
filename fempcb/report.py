@@ -102,6 +102,8 @@ def figures(result):
     for k, (r, spec) in enumerate(result.channels):
         out[f"chan_{k}"] = viz.fig_channel(r, spec.get("max_insertion_loss_db"), spec.get("min_return_loss_db"),
                                            spec.get("f_max_hz"))
+        if r.eye is not None:
+            out[f"eye_{k}"] = viz.fig_eye(r.eye, r.net + (f" / {r.partner}" if r.partner else ""))
     return out
 
 
@@ -254,6 +256,27 @@ def html_report(result, figs=None):
                     f"{r.worst_stub.resonance / 1e9:.1f} GHz." if r.stubs else "") + "</p>")
         if f"chan_{k}" in figs:
             p.append(_img(figs[f"chan_{k}"], "insertion and return loss"))
+        if f"eye_{k}" in figs:
+            p.append(_img(figs[f"eye_{k}"], "eye diagram"))
+            p.append("<p class=mute>Eye of the route alone for a PRBS7 pattern: matched driver and receiver, "
+                     "no package, crosstalk, jitter or equalisation.</p>")
+        p.append("</div>")
+
+    if result.timing:
+        p.append("<h2>Delay matching</h2><div class=card>")
+        p.append(_checks_table([c for c in result.checks if c.group == "timing"]))
+        p.append("<p class=mute>Delay of each net over its routed tracks, every segment at the speed of its own "
+                 "cross-section, plus the via barrels between the layers it changes on.</p>")
+        for g in result.timing:
+            p.append(f"<h3>{_e(g.name)}</h3><table><tr><th>net</th><th>layers</th><th class=n>track (mm)</th>"
+                     "<th class=n>vias</th><th class=n>delay (ps)</th><th class=n>behind the slowest (ps)</th>"
+                     "<th class=n>track to add (mm)</th></tr>")
+            for n in g.nets[:40]:
+                p.append(f"<tr><td>{_e(n.net)}</td><td>{_e(', '.join(n.layers))}</td>"
+                         f"<td class=n>{n.length * 1e3:.2f}</td><td class=n>{n.vias}</td>"
+                         f"<td class=n>{n.delay * 1e12:.1f}</td><td class=n>{-n.behind * 1e12:.1f}</td>"
+                         f"<td class=n>{n.add_length * 1e3:.2f}</td></tr>")
+            p.append("</table>")
         p.append("</div>")
 
     if result.crosstalk is not None:

@@ -56,6 +56,7 @@ class NetPathResult:
     partner: str = None                           # other half, when this is a differential result
     skew: float = 0.0                             # delay of this route minus that of the partner, s
     length_n: float = 0.0
+    eye: object = None                            # EyeResult, when a bit rate was given
 
     @property
     def worst_stub(self):

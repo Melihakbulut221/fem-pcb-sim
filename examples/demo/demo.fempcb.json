@@ -105,7 +105,10 @@
       "to": "U3.3",
       "f_max_hz": 3000000000.0,
       "max_insertion_loss_db": 1.5,
-      "min_return_loss_db": 15.0
+      "min_return_loss_db": 15.0,
+      "bitrate_gbps": 2.0,
+      "rise_time_ps": 150.0,
+      "min_eye_height_percent": 70.0
     },
     {
       "net": "USB_P",
@@ -116,7 +119,9 @@
       "f_max_hz": 2500000000.0,
       "max_insertion_loss_db": 1.5,
       "min_return_loss_db": 15.0,
-      "max_skew_ps": 5.0
+      "max_skew_ps": 5.0,
+      "bitrate_gbps": 0.48,
+      "min_eye_height_percent": 80.0
     }
   ],
   "crosstalk": {
@@ -126,5 +131,15 @@
     ],
     "rise_time_ps": 200.0,
     "max_percent": 2.0
-  }
+  },
+  "timing": [
+    {
+      "name": "USB",
+      "nets": [
+        "USB_P",
+        "USB_N"
+      ],
+      "max_skew_ps": 5.0
+    }
+  ]
 }

@@ -261,6 +261,21 @@ def fig_transient(result, limit=None):
     return _png(fig)
 
 
+def fig_eye(eye, title=""):
+    """Eye diagram: the received PRBS7 wave folded over two bit periods."""
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(6.4, 3.8))
+    ui = 1.0 / eye.bitrate
+    ax.plot(eye.t / ui, eye.traces.T, color="tab:blue", lw=0.6, alpha=0.35)
+    ax.set_xlim(-1.0, 1.0)
+    ax.set_xlabel("time (bit periods)")
+    ax.set_ylabel("received / launched swing")
+    ax.set_title(f"{title}  {eye.bitrate / 1e9:g} Gbit/s: height {100 * eye.height:.0f} %, "
+                 f"width {eye.width:.2f} UI", fontsize=10)
+    ax.grid(True, alpha=0.25)
+    return _png(fig)
+
+
 def fig_channel(result, il_limit=None, rl_limit=None, f_max=None):
     """Insertion and return loss of a routed net."""
     plt = _plt()

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fempcb"
-version = "0.5.1"
+version = "0.6.0"
 description = "Finite-element PCB analysis: DC drop, board temperature and track impedance straight from KiCad, Altium, ODB++, IPC-2581 and HyperLynx files"
 readme = "README.md"
 license = { text = "MIT" }

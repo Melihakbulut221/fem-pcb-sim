@@ -60,7 +60,7 @@ taken from the board: put in your real voltages, currents and powers.</div>
 <select id=addpart disabled><option value="">add a heat source…</option></select>
 <select id=addz disabled><option value="">add an impedance target…</option></select>
 <select id=addx disabled><option value="">add a check…</option><option value=ret>ground return of every rail</option>
-<option value=xt>crosstalk between neighbouring tracks</option><option value=warm>warm-up after power-on</option></select></div>
+<option value=xt>crosstalk between neighbouring tracks</option><option value=tm>delay matching of a group of nets</option><option value=warm>warm-up after power-on</option></select></div>
 <textarea id=proj spellcheck=false placeholder="open a board first"></textarea>
 <div class=row><button class=go id=run disabled>Run checks</button><button id=save disabled>Save project</button>
 <button id=dl disabled>Save report</button></div>
@@ -105,6 +105,9 @@ $('addx').onchange=e=>{const k=e.target.value;e.target.value='';if(!k)return;
  if(k=='ret')edit(pj=>{(pj.rails||[]).forEach(r=>{r['return']=true})});
  if(k=='xt'){const t=parseFloat(prompt('Rise time of the signals (ps)','500'));if(!(t>0))return;
   edit(pj=>{pj.crosstalk={rise_time_ps:t,max_percent:5}})}
+ if(k=='tm'){const n=prompt('Nets that must arrive together (names or patterns, comma separated)','DDR_DQ*');if(!n)return;
+  const t=parseFloat(prompt('Allowed spread (ps)','10'));if(!(t>0))return;
+  edit(pj=>{pj.timing=pj.timing||[];pj.timing.push({name:n,nets:n.split(',').map(q=>q.trim()),max_skew_ps:t})})}
  if(k=='warm'){const t=parseFloat(prompt('How long after power-on (s)','600'));if(!(t>0))return;
   edit(pj=>{pj.thermal=pj.thermal||{ambient_c:25,h_top:10,h_bot:10,emissivity:0.9,components:[]};pj.thermal.transient_s=t})}
  st('added: see the project text')};
