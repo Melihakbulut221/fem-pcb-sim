@@ -1,220 +1,250 @@
-# fempcb — a small finite-element PCB simulator
+# fempcb — finite-element checks for a routed PCB
 
-A self-contained 2-D finite-element solver for the four questions that come up
-on almost every board:
+Open a board from **KiCad, Altium, IPC-2581 or HyperLynx**, say where the power
+comes in and where it goes, and get one report that answers:
 
-| Question | Solver | What you get |
+| Question | What is solved | What you get |
 |---|---|---|
-| What is the impedance of this trace or pair? | `CrossSection` | Z0, Zdiff, effective permittivity, L and C matrices, dielectric and conductor loss, crosstalk coefficients, S-parameters, Touchstone export |
-| How hot does this trace run at a given current? | `CrossSection.thermal()` | temperature rise on the same cross-section, ampacity, heating by neighbouring traces, copper temperature coefficient |
-| How much voltage does this plane lose? | `PlaneDC` | voltage map, current density, copper loss, voltage at each load |
-| How hot does the board get? | `ThermalBoard` | temperature map with convection, fixed-temperature mounts, and coupling to the copper's self-heating |
+| Does each rail arrive with enough voltage? | DC conduction on every copper layer of the net, layers joined by the via barrels | drop at each load, current density map, current in every via, copper loss |
+| How hot does the board get? | layered heat conduction through the real copper of each layer, convection, radiation, chassis contacts | temperature maps, junction temperatures; copper loss and temperature solved together |
+| Are the tracks the impedance they should be? | 2-D field solve of the cross-section each track really has, from the board's own stackup | Z0 / Zdiff per net, delay, length with no reference plane, length over a plane split |
+| Will the impedance survive manufacturing? | response to etch, dielectric, permittivity and copper tolerances | 3-sigma range and yield |
+| Is the power plane quiet? | 2-D Helmholtz cavity of the plane pair with the decoupling capacitors | impedance against frequency, anti-resonances, check against a target |
 
-It is written in Python on top of NumPy and SciPy only. The mesher, the
-element assembly and the solvers are all in this repository — about 1,600 lines
-that can be read in one sitting.
+Every number is checked against a limit and the run ends in **PASS / FAIL**, as a
+self-contained HTML page, JSON, and JUnit XML for CI.
 
-![microstrip](docs/img/microstrip.png)
+![DC drop of the demo board](docs/img/demo_dc.png)
 
-## Install
+The solvers, the mesher and the file readers are all in this repository, in
+Python on NumPy and SciPy. No commercial kernel, no account, nothing leaves
+your computer.
+
+## Download
+
+**Standalone program** (no Python needed): get the file for your system from the
+[latest release](https://github.com/Melihakbulut221/fem-pcb-sim/releases/latest).
+
+| System | File | First start |
+|---|---|---|
+| Windows | `fempcb-windows-x86_64.exe` | double-click; SmartScreen may ask once because the file is not signed |
+| macOS (Apple silicon) | `fempcb-macos-arm64` | `chmod +x fempcb-macos-arm64 && xattr -d com.apple.quarantine fempcb-macos-arm64` |
+| Linux | `fempcb-linux-x86_64` | `chmod +x fempcb-linux-x86_64` |
+
+Started without arguments it opens the browser interface. From a terminal it
+is the same `fempcb` command described below.
+
+**With Python** (3.9 or newer):
 
 ```bash
-pip install git+https://github.com/Melihakbulut221/fem-pcb-sim
+pip install "fempcb[plot] @ git+https://github.com/Melihakbulut221/fem-pcb-sim"
 ```
 
-or clone the repository and run `pip install -e ".[dev]"`. Python 3.9 or newer.
+**KiCad plugin**: `fempcb-kicad-plugin.zip` from the release adds a toolbar
+button that opens the board you are editing (Plugin and Content Manager →
+Install from File). It is a launcher and needs the program above. It has not
+been tried inside KiCad on all platforms yet; see [status](#status).
 
-## Quick start
-
-### Impedance from the command line
-
-Dimensions are in millimetres.
+## Try it in two minutes
 
 ```bash
-fempcb microstrip --w 0.36 --h 0.2 --t 0.035 --er 4.3 --tand 0.02 --f 5e9
+fempcb demo .
 ```
+
+```bash
+fempcb run demo.fempcb.json --open
+```
+
+The demo is a 60 × 40 mm four-layer board with five faults planted in it. The
+report finds them:
 
 ```text
-mesh: 86760 nodes, 172320 triangles
-Z0       =   49.785 ohm
-eps_eff  =   3.1186
-delay    =   5.8906 ns/m
-C        =  118.321 pF/m
-L        =  293.260 nH/m
-loss @ 5 GHz = 18.012 dB/m (conductor 3.977, dielectric 14.035)
+fempcb demo board: FAIL (11 of 17 checks pass)
+  rail +3V3
+    [PASS] voltage drop at U3: 0.1751 % (limit 3 %) - 5.8 mV of 3.3 V
+    [FAIL] current density: 25.69 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.7x the copper cross-section
+    [FAIL] via current: 1.195 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 2 barrels over the limit, add about 1 vias beside them
+  thermal
+    [PASS] hottest point of the board: 86.1 C (limit 100 C) - ambient 40 C
+    [PASS] junction of U2: 93.4 C (limit 105 C) - 1.2 W, board under it 84.2 C
+  impedance
+    [PASS] USB_P differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_N
+    [FAIL] CLK length over a plane gap: 2.452 mm (limit 0 mm)
+    [FAIL] USB_P manufacturing yield: 97.33 % (limit 99 %) - 3-sigma range 84.3 .. 102.0 ohm on F.Cu
+  plane impedance +3V3
+    [FAIL] |Z| at U2 up to 200 MHz: 352.6 mohm (limit 165 mohm) - worst at 196 MHz
 ```
 
-Add `--s 0.18` for an edge-coupled pair, use `fempcb stripline --b ...` for
-striplines, and `--length 100 --out pair.s4p` to write S-parameters.
+The full page it writes: [docs/demo_report.html](docs/demo_report.html)
+(download and open it; it is one file with the figures inside).
 
-### Impedance from Python
-
-```python
-from fempcb import CrossSection, mm, um
-
-xs = CrossSection(width=6 * mm, height=3 * mm)        # grounded box
-xs.add_dielectric(0, 0.2 * mm, eps_r=4.3, tand=0.02)   # laminate
-xs.add_trace("p", x_center=2.85 * mm, y_bottom=0.2 * mm, w=0.15 * mm, t=35 * um)
-xs.add_trace("n", x_center=3.15 * mm, y_bottom=0.2 * mm, w=0.15 * mm, t=35 * um)
-
-line = xs.solve()
-print(line.summary())
-print(line.pair()["z_diff"])
-
-S = line.sparams(freqs=[1e9, 5e9, 10e9], length=50 * mm)   # (3, 4, 4)
-```
-
-`fempcb.presets.microstrip(...)` and `fempcb.presets.stripline(...)` build the
-common cases, including coupled lines and solder mask.
-
-### Trace heating on the same cross-section
-
-The cross-section that gives the impedance also gives the temperature: add
-`--current` to the same command.
-
-```bash
-fempcb microstrip --w 1.0 --h 0.2 --t 0.035 --er 4.3 --current 3
-```
-
-```text
-Z0       =   25.484 ohm
-...
---- self-heating, 50 mm of board, h = 10 W/m2/K ---
-sig: 3 A -> 33.5 C (rise 8.5 K), 4.668 W/m, 518.7 mohm/m hot
-thermal resistance = 1.82 K per W/m
-IPC-2221 chart (no planes) would give a rise of 16.7 K
-```
-
-In Python the thermal model is a resistance matrix, so currents, ampacity and
-neighbour heating are instant once it is built:
-
-```python
-from fempcb import mm, oz, presets
-
-xs = presets.microstrip(1 * mm, 0.2 * mm, 4.3, t=oz, margin=24.5 * mm)   # 50 mm of board
-line = xs.solve()                      # impedance
-heat = xs.thermal(h_top=10, h_bot=10, t_amb=25)
-print(heat.solve(4.0)["temperature"])  # deg C at 4 A, copper tempco included
-print(heat.ampacity(20.0))             # A for a 20 K rise
-```
-
-![trace heating](docs/img/trace_heating.png)
-
-The middle plot is the reason to solve this instead of reading a chart: a
-reference plane 0.2 mm under the trace roughly doubles the current for the
-same rise, and the IPC-2221 curve falls between the two cases.
-
-### IR drop and temperature
-
-```python
-from fempcb import Board, PlaneDC, ThermalBoard, effective_k, solve_electrothermal, mm, oz
-
-board = Board().add_rect(0, 0, 60 * mm, 18 * mm).add_rect(40 * mm, 0, 60 * mm, 50 * mm)
-board.cut_circle(31 * mm, 9 * mm, 0.8 * mm)            # an anti-pad
-
-dc = PlaneDC(board, thickness=2 * oz)
-dc.add_source("VRM", (2 * mm, 5 * mm, 6 * mm, 13 * mm), voltage=1.0)
-dc.add_sink("CPU", (44 * mm, 34 * mm, 56 * mm, 46 * mm), current=25.0)
-print(dc.solve(h=0.25 * mm).summary())
-
-k, t = effective_k([(2 * oz, 1.0), (1.5 * mm, 0.0), (2 * oz, 0.6)])
-thermal = ThermalBoard(board, k, t, h_top=10, h_bot=10, t_amb=40)
-dc_hot, temp, iterations = solve_electrothermal(dc, thermal, h=0.25 * mm)
-```
-
-![ir drop](docs/img/ir_drop.png)
-
-In this example the plane loses 24 mV at 20 °C copper; once the copper's own
-heating is fed back the drop is 30 mV and the board peaks at 98 °C.
-
-The same analysis runs from a JSON description without writing Python
-([`examples/board_rail.json`](examples/board_rail.json)); a file with only a
-`copper` block gives the IR drop, only a `thermal` block the temperature, and
-both the coupled solution:
-
-```bash
-fempcb board examples/board_rail.json --plot rail.png
-```
-
-## Examples
-
-| Script | Shows |
+| | |
 |---|---|
-| [`examples/01_microstrip.py`](examples/01_microstrip.py) | field map, Z0 versus width against Hammerstad–Jensen, loss versus frequency |
-| [`examples/02_diffpair.py`](examples/02_diffpair.py) | microstrip pair with solder mask versus stripline pair: modes, insertion loss, NEXT/FEXT, `.s4p` export |
-| [`examples/03_ir_drop.py`](examples/03_ir_drop.py) | L-shaped power plane with via anti-pads and a slot, electro-thermal coupling |
-| [`examples/04_trace_heating.py`](examples/04_trace_heating.py) | temperature field of a trace, ampacity versus width with and without a plane, comparison with IPC-2221 |
-| [`examples/board_rail.json`](examples/board_rail.json) | the plane of example 03 as a JSON file for `fempcb board` |
+| ![temperature](docs/img/demo_thermal.png) | ![plane impedance](docs/img/demo_pdn.png) |
+| ![track impedance](docs/img/demo_zscan.png) | ![tolerance](docs/img/demo_tolerance.png) |
 
-![diff pair](docs/img/diffpair.png)
+## Your own board
 
-The lower-right plot shows the textbook result: the stripline pair has almost
-no far-end crosstalk because its dielectric is homogeneous, while the
-microstrip pair's odd and even modes travel at different speeds and the
-coupling builds up along the line.
+**In the browser:**
+
+```bash
+fempcb gui my_board.kicad_pcb
+```
+
+Drop a board on the page, edit the project it proposes, press *Run checks*.
+The server listens on this machine only.
+
+**From the command line:**
+
+```bash
+fempcb init my_board.kicad_pcb
+```
+
+writes `my_board.fempcb.json` with the rails it could guess (nets named like
+supplies or drawn as pours; connectors and inductors as sources, ICs and
+transistors as loads). The voltages, currents and powers in it are
+placeholders. Put in the real ones, then
+
+```bash
+fempcb run my_board.fempcb.json --junit result.xml
+```
+
+The exit code is 0 when every check passes and 1 otherwise, so the same line
+works as a CI gate on the board file. The project format is described in
+[docs/project-file.md](docs/project-file.md).
+
+**One question at a time:**
+
+| Command | Does |
+|---|---|
+| `fempcb info board` | stackup, counts, likely power rails; `--nets` lists every net |
+| `fempcb dcdrop board --net +3V3 --source U3.2=3.3 --sink U1=1.5` | DC drop of one net |
+| `fempcb heat board --power U1=1.2 --power Q3=0.8 --airflow 1.5` | board temperature |
+| `fempcb zscan board --nets 'USB_*' --csv z.csv` | impedance of routed tracks |
+| `fempcb synth board --layer In2.Cu --zdiff 100 --gap 0.15 --tolerance` | width for a target impedance on this stackup, with the manufacturing spread |
+| `fempcb pdnz board --net +3V3 --port U1` | plane impedance with the capacitors on the net |
+| `fempcb convert board out.hyp` | write HyperLynx `.hyp` or Altium `.PcbDoc` |
+| `fempcb microstrip`, `fempcb stripline` | a single cross-section: see [docs/cross-section.md](docs/cross-section.md) |
+
+**From Python:**
+
+```python
+from fempcb.layout import read_layout
+from fempcb.pdn import DCAnalysis
+
+board = read_layout("my_board.kicad_pcb")
+rail = DCAnalysis(board, "+3V3")
+rail.add_source("U3.2", 3.3)          # regulator output pad
+rail.add_sink("U1", 1.5)              # amperes, shared by the part's pads on the net
+result = rail.solve()
+print(result.summary())
+```
+
+`fempcb.boardthermal.ThermalAnalysis`, `fempcb.zscan.ImpedanceScan`,
+`fempcb.planepair.plane_pair`, `fempcb.design` and `fempcb.project.run_project`
+follow the same pattern.
+
+## File formats
+
+| Format | Read | Write | Notes |
+|---|---|---|---|
+| KiCad `.kicad_pcb` | yes | | versions 6 to 10; zones are read as filled, so refill before saving |
+| IPC-2581 `.xml` / `.cvg` | yes | | revisions A to C; the neutral route out of Allegro, OrCAD, Xpedition, PADS, Altium |
+| Altium `.PcbDoc` | yes | yes | binary and ASCII; tracks, arcs, pads, vias, fills, regions, polygons, stackup. Plane layers are read as solid copper |
+| HyperLynx `.hyp` | yes | yes | the BoardSim format most tools can export |
+
+The readers were cross-checked against each other: the same board exported
+from KiCad as IPC-2581 gives the same nets and the same DC result, and boards
+written as `.hyp` and `.PcbDoc` read back with the same copper. **The Altium
+reader has only been exercised on files written by this project's own writer,
+from the published record layout, not yet on a board saved by Altium
+Designer.** If a real `.PcbDoc` reads wrongly, please open an issue with the
+file, or export IPC-2581 from Altium in the meantime.
+
+## How the answers are made
+
+**One equation.** Every solver discretises `−∇·(k ∇u) + c u = f` with linear
+triangles ([`fempcb/fem.py`](fempcb/fem.py)); only the meaning of `k` and `c`
+changes.
+
+**DC drop.** Each copper layer of the net becomes a sheet whose conductance is
+`σ · thickness · copper fraction` cell by cell, so thin tracks and hatched
+areas are handled by the same mesh. Vias and plated holes are resistors
+between the layers, from their drill and plating. Sources hold their pads at
+the set voltage, loads draw their current from theirs.
+
+**Temperature.** One conduction sheet per copper layer with the in-plane
+conductivity of its real copper pattern, coupled through the dielectric and
+through via barrels; convection on both faces (natural, or forced from an air
+speed), radiation with the full fourth-power law, edges clamped to a chassis
+through a contact resistance (wedge locks), mounting screws. Components are
+heat sources under their footprint or two-resistor models (θJB, θJC). Copper
+loss from the DC solution is a heat source and the copper resistivity follows
+the temperature, iterated to convergence.
+
+**Impedance.** For every track segment the scan looks for the planes actually
+present above and below it, builds that cross-section from the stackup and
+solves it with the 2-D quasi-TEM field solver; equal cross-sections are solved
+once. Pairs are recognised by net name. The same solver gives the width for a
+target impedance and the response to tolerances.
+
+**Plane impedance.** Between two close planes the voltage obeys a 2-D
+Helmholtz equation. It is solved on the real outline of the power shape with
+skin and dielectric loss; capacitors are series R-L-C branches at their
+position.
 
 ## Validation
 
-`pytest` runs 37 tests, most of them against closed-form results:
+`pytest` runs 62 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
-| Linear potential on any mesh | exact | round-off |
-| Poisson problem, manufactured solution | exact | second-order convergence |
+| Stripline and edge-coupled stripline | exact conformal map (Cohn) | better than 0.4 % |
+| Microstrip, w/h = 0.5 to 4 | Hammerstad–Jensen | better than 1 % |
 | Parallel-plate line: C, L, skin-effect R | exact | 1e-9 |
-| Two-layer capacitor with one lossy layer: C and effective tan δ | exact | 1e-9 |
-| Stripline, w/b = 0.2, 0.5, 1.0 | exact conformal map (Cohn) | better than 0.4 % |
-| Edge-coupled stripline, even and odd mode | exact conformal map (Cohn) | better than 0.4 % |
-| Microstrip, w/h = 0.5, 1.8, 4.0 | Hammerstad–Jensen (itself about 0.2 %) | better than 1 % |
-| Copper strip resistance | L / (σ t W) | 1e-9 |
-| Cooling fin: temperature profile and base heat flow | cosh solution | 0.02 K, 0.1 % |
-| Copper on a slab: thermal resistance of the cross-section | film and slab in series/parallel | 1e-5 |
-| Trace temperature with copper temperature coefficient | closed form | round-off |
-| Current and energy balance (DC, thermal, electro-thermal) | conservation | 1e-6 |
-| S-parameters | reciprocity, passivity, matched lossless delay | 1e-9 |
+| Copper strip between two pads, from a layout | ρ L / (W t) | better than 3 % at 0.25 mm pitch |
+| Two layers joined by two vias | current shared equally, total conserved | 2 % |
+| Board with one heat source | energy balance; mean rise = P / (h A) | 1e-6; 15 % |
+| Radiation | energy balance with the T⁴ law | 0.3 % |
+| Two-resistor component on a clamped board | Tj − Tboard = P · θJB | 2 % |
+| Track over a plane, from a layout | the cross-section solver itself | 3 % |
+| Rectangular plane pair | 1/(ωC) at low frequency; first cavity mode c/(2a√εr) | 0.1 %; 1 % |
+| Cooling fin, slab, trace with copper tempco | closed forms | 0.1 % or better |
+| S-parameters | reciprocity, passivity, matched delay | 1e-9 |
 
-At the default mesh (`refine=1`) the stripline impedance is 0.18 % below the
-exact value; `refine=2` roughly halves that at four times the run time.
-
-## How it works
-
-**One equation.** Every solver discretises `−∇·(k ∇u) + c u = f` with linear
-triangles: `k` is the permittivity, the sheet conductance `σ t`, or `k t` for
-heat; `c` is the convection coefficient. See [`fempcb/fem.py`](fempcb/fem.py).
-
-**Mesh.** PCB geometry is rectilinear, so the mesh is a tensor grid whose
-lines snap to every edge and whose spacing shrinks geometrically towards
-conductor edges, where the field is singular. A trace corner is resolved down
-to a thousandth of the smallest feature for a few tens of thousands of nodes.
-See [`fempcb/mesh.py`](fempcb/mesh.py).
-
-**Transmission lines.** The cross-section is solved once per conductor with
-the real dielectrics and once in air. The energy form `C = Uᵀ K U` gives the
-capacitance matrices, `L = μ₀ε₀ C₀⁻¹`, and the same form with the imaginary
-part of the permittivity gives `G`. Conductor loss integrates the surface
-current of the air solution over every conductor surface, including the
-reference planes. Multi-conductor S-parameters come from the modal
-decomposition of `(R + jωL)(G + jωC)`.
+There is no comparison with measurement or with a commercial solver in this
+repository yet.
 
 ## Limits
 
-- Quasi-TEM: valid while the cross-section is small against the wavelength.
-  No dispersion, no radiation, no vias.
-- Rectangular conductors only; etch-angle trapezoids are not modelled.
-- Conductor loss assumes developed skin effect and is the slowest quantity to
-  converge (a few percent at the default mesh). Roughness is the Hammerstad
-  correction, which saturates at a factor of two.
-- The window walls are metal or magnetic walls. Open structures are modelled
-  by a large box; the presets choose the margins.
-- Trace heating is steady state and 2-D: an infinitely long trace on a board
-  as wide as the window, with convection coefficients you supply (10 W/m²K is
-  still air). Reference planes spread heat only if they are the window's top
-  or bottom wall; radiation is folded into the convection coefficient.
-- `PlaneDC` and `ThermalBoard` are single-layer sheet models. Circular
-  cut-outs are stair-stepped on the grid, and the thermal model shares the
-  outline of the copper shape it is coupled to.
+- The board is rasterised (default about 0.15 to 0.5 mm). Features narrower
+  than a cell keep their conductance but not their shape; current crowding at
+  a sharp corner is averaged over 1 mm for the density check.
+- DC drop is per net. Return current in ground is a second run with the
+  ground net.
+- Temperature is steady state, with uniform convection coefficients. There is
+  no airflow solution: for a board in an enclosure the coefficients are yours
+  to choose. Components conduct through their footprint only.
+- Impedance is quasi-TEM and per segment: no via stubs, no bends, no
+  frequency-dependent reference. Reference planes are found from the copper
+  under the track; a pair is recognised by `_P/_N`, `+/-` or `DP/DM` names.
+- Plane impedance uses the layer pair with the largest capacitance of the net
+  and one loop inductance for every capacitor (0.8 nH unless set). A routed
+  rail with no pour is outside the model and is flagged.
+- Conductors are rectangles; the etch angle is not modelled.
 
-## Tests
+## Status
+
+Version 0.2. Written and tested on macOS and in CI on Linux, Windows and
+macOS. What has *not* been verified yet: real Altium Designer files (see
+above), the KiCad plugin inside a running KiCad, any comparison with
+measurement. The numbers are first-pass engineering estimates of the kind a
+pre-layout calculator or a DC-drop screen gives, not sign-off.
+
+How this compares with other tools, and where the ideas came from:
+[docs/landscape.md](docs/landscape.md).
+
+## Develop
 
 ```bash
 pip install -e ".[dev]"

@@ -1,0 +1,130 @@
+# The project file
+
+A project is one JSON file next to the board. `fempcb init board` writes a
+starting point; `fempcb run project.json` runs it. Lengths are millimetres,
+temperatures degrees Celsius, everything else SI.
+
+```json
+{
+  "name": "motor driver rev C",
+  "board": "driver.kicad_pcb",
+  "pitch_mm": 0.2,
+  "limits": { "drop_percent": 3.0, "current_density_a_mm2": 15.0, "via_current_a": 1.0,
+              "board_temp_c": 100.0, "junction_temp_c": 125.0 },
+  "rails": [ ... ],
+  "thermal": { ... },
+  "impedance": { ... },
+  "pdn": [ ... ]
+}
+```
+
+Only `board` is required. A section that is left out is not run.
+
+## Naming pads
+
+`"U3"` is every pad of U3 that is on the rail's net, `"U3.2"` one pad,
+`"J1.1,2,3"` several. A source ties its pads together at the set voltage; a
+load draws its current equally through its pads.
+
+## `rails`
+
+```json
+{ "net": "+3V3",
+  "sources": [ { "pads": "U3.2", "voltage": 3.3, "r_series": 0.0 } ],
+  "sinks":   [ { "pads": "U1", "current": 1.2 }, { "pads": "U7.4", "current": 0.3, "name": "radio" } ],
+  "limits":  { "drop_mv": 50 } }
+```
+
+`r_series` is an optional output resistance of the source in ohms. Checks per
+rail: worst load voltage drop (`drop_percent`, and `drop_mv` when given),
+current density averaged over 1 mm (`current_density_a_mm2`), and the largest
+current in one via or plated hole (`via_current_a`). `limits` inside a rail
+override the project's for that rail.
+
+For the return path, add the ground net as a rail of its own with the roles
+swapped: the loads are sources of current into ground, so put the regulator's
+ground pad as the source at 0 V and the loads' ground pads as sinks.
+
+## `thermal`
+
+```json
+{ "ambient_c": 40.0,
+  "h_top": 10.0, "h_bot": 10.0,
+  "airflow_m_s": null,
+  "emissivity": 0.9,
+  "components": [
+    { "ref": "U1", "power_w": 1.2, "theta_jb": 8.0, "theta_jc": 15.0, "limit_c": 105.0 },
+    { "ref": "Q3", "power_w": 0.6 } ],
+  "edge_sinks": [ { "side": "left", "temperature_c": 55.0, "r_per_length": 0.3 } ],
+  "mounts": [ { "x_mm": 5.0, "y_mm": 5.0, "temperature_c": 45.0, "resistance": 4.0 } ],
+  "couple_joule": true }
+```
+
+- `h_top`, `h_bot`: convection coefficients in W/m²K. About 10 is still air
+  on an open board. `airflow_m_s` replaces both with a flat-plate forced
+  convection value for that air speed.
+- A component with `theta_jb` (K/W) gets its own junction node; with
+  `theta_jc` as well, its case also loses heat to the air. Without either,
+  its power goes straight into the board under its outline.
+- `edge_sinks` clamp a board edge (`left`, `right`, `top`, `bottom`) to a
+  chassis temperature through a contact resistance in K·m/W, as a wedge lock
+  does. `mounts` are screws: a position, a temperature and a resistance in K/W.
+  Positions are in the frame of the report's figures.
+- With `couple_joule` (the default) the copper loss of every rail heats the
+  board and the copper resistance follows the temperature.
+
+Checks: hottest point of the board (`board_temp_c`) and each junction
+(`limit_c`, or `junction_temp_c`).
+
+## `impedance`
+
+```json
+{ "targets": [
+    { "nets": ["USB_P", "USB_N"], "zdiff": 90.0, "tolerance_percent": 10.0, "yield_min_percent": 99.0 },
+    { "nets": "DDR_*", "z0": 40.0 } ],
+  "scan_all": false }
+```
+
+`nets` are names or shell patterns. Each matching net is checked for the
+deviation of its impedance from the target over its whole routed length, for
+length with no reference plane (`max_unreferenced_mm`, default 2) and for
+length over a split in its reference (`max_plane_gap_mm`, default 0).
+`yield_min_percent` adds the manufacturing analysis of the net's main run;
+its tolerances (3-sigma) can be set with
+`"tolerances": {"width_um": 20, "height_percent": 10, "eps_percent": 5, "copper_percent": 15}`.
+`scan_all` scans every routed net and lists them in the report.
+
+## `pdn`
+
+```json
+[ { "net": "+3V3", "port": "U1", "f_min_hz": 1e5, "f_max_hz": 2e8,
+    "target_mohm": 150,
+    "default_esl_nh": 0.8, "default_esr_mohm": 15,
+    "decaps": { "C12": "10u", "C13": 4.7e-6 } } ]
+```
+
+The impedance seen at `port` (a part or pad, or a list) is checked up to
+`f_max_hz` against `target_mohm`. Instead of a target, `"transient_a": 1.0`
+with `"ripple_percent": 5` derives it from the rail voltage as
+`V · ripple / I`. Capacitor values come from the component values in the board
+file (`100n`, `4u7`, `0.1uF`); `decaps` overrides or completes them.
+
+## Outputs
+
+| Flag | File |
+|---|---|
+| `--report x.html` (default `<project>.html`) | the page, figures embedded |
+| `--json x.json` | every number, including the |Z| curve and the busiest vias |
+| `--junit x.xml` | one test case per check, for CI dashboards |
+
+Exit code: 0 all checks pass, 1 a check failed, 2 the input was wrong.
+
+### In CI
+
+```yaml
+- run: pip install "fempcb[plot] @ git+https://github.com/Melihakbulut221/fem-pcb-sim"
+- run: fempcb run hardware/board.fempcb.json --junit fempcb.xml
+- uses: actions/upload-artifact@v4
+  if: always()
+  with: { name: fempcb-report, path: hardware/board.fempcb.html }
+```

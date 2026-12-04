@@ -1,0 +1,81 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  program:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: fempcb-linux-x86_64
+          - os: windows-latest
+            asset: fempcb-windows-x86_64.exe
+          - os: macos-latest
+            asset: fempcb-macos-arm64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install . matplotlib pyinstaller
+      - name: Build one-file program
+        run: >
+          pyinstaller --onefile --name fempcb --collect-data fempcb
+          --exclude-module tkinter --exclude-module PyQt5 --exclude-module PySide6
+          packaging/fempcb_app.py
+      - name: Smoke test
+        run: |
+          EXE=dist/fempcb
+          [ -f dist/fempcb.exe ] && EXE=dist/fempcb.exe
+          "$EXE" --version
+          "$EXE" demo smoke
+          code=0
+          "$EXE" run smoke/demo.fempcb.json --json smoke/result.json || code=$?
+          test "$code" -eq 1            # the demo board has planted faults
+          test -s smoke/demo.fempcb.html
+          grep -q '"passed": false' smoke/result.json
+          cp "$EXE" "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install build
+      - run: python -m build
+      - run: python tools/build_kicad_plugin.py dist/fempcb-kicad-plugin.zip
+      - run: cp docs/demo_report.html dist/fempcb-demo-report.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: dist/*
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [program, package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la out
+          gh release create "${{ github.ref_name }}" out/* --title "fempcb ${{ github.ref_name }}" --notes-file docs/release_notes.md

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "fempcb board checks",
+  "description": "DC drop, board temperature and track impedance of the open board, with a pass/fail report.",
+  "description_full": "Opens the saved board in fempcb, an open-source finite-element PCB analysis tool. It solves the DC voltage drop, current density and via currents of each power rail on every layer, the board temperature from component powers and copper loss, the impedance of every routed track with reference-plane gap detection, and the impedance of power planes with their decoupling capacitors, and checks the results against limits in one HTML report. The plugin is a launcher: it needs the fempcb program from the project's release page.",
+  "identifier": "com.github.melihakbulut221.fempcb",
+  "type": "plugin",
+  "author": {"name": "Hasan Melih Akbulut", "contact": {"web": "https://github.com/Melihakbulut221/fem-pcb-sim"}},
+  "license": "MIT",
+  "resources": {"homepage": "https://github.com/Melihakbulut221/fem-pcb-sim"},
+  "versions": [{"version": "0.2.0", "status": "testing", "kicad_version": "7.0", "runtime": "swig"}]
+}
