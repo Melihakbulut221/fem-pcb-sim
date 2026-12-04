@@ -67,15 +67,15 @@ report finds them:
 fempcb demo board: FAIL (28 of 37 checks pass)
   rail +3V3
     [PASS] voltage drop at U3: 0.1598 % (limit 3 %) - 5.3 mV of 3.3 V
-    [FAIL] current density: 23.98 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.6x the copper cross-section (wider, thicker, or a parallel layer)
-    [FAIL] via current: 1.025 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 1 barrels over the limit, add about 1 vias beside them
+    [FAIL] current density: 23.98 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the copper there needs at least 1.6x the cross-section (wider, thicker, or a parallel layer; more where the current crowds into a via, a pad or the mouth of a neck)
+    [FAIL] via current: 1.025 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 1 barrel over the limit, add about 1 via beside it (in proportion to their currents)
   rail GND (return of +3V3)
     [PASS] supply plus return drop at U3: 0.2596 % (limit 3 %) - 8.6 mV of 3.3 V
-    [FAIL] current density: 31.88 A/mm2 (limit 15 A/mm2) - on In1.Cu at (14.0, 26.8) mm; the neck needs about 2.1x the copper cross-section (wider, thicker, or a parallel layer)
-    [FAIL] via current: 3 A (limit 1 A) - via at (14.0, 26.8) mm, drill 0.30 mm; 3 barrels over the limit, add about 3 vias beside them
+    [FAIL] current density: 31.88 A/mm2 (limit 15 A/mm2) - on In1.Cu at (14.0, 26.8) mm; the copper there needs at least 2.2x the cross-section (wider, thicker, or a parallel layer; more where the current crowds into a via, a pad or the mouth of a neck)
+    [FAIL] via current: 3 A (limit 1 A) - via at (14.0, 26.8) mm, drill 0.30 mm; 3 barrels over the limit, add about 5 vias beside them (in proportion to their currents)
   rail +5V
     [PASS] voltage drop at U1.1: 0.04385 % (limit 3 %) - 2.2 mV of 5 V
-    [FAIL] current density: 19.23 A/mm2 (limit 15 A/mm2) - on F.Cu at (5.5, 31.3) mm; the neck needs about 1.3x the copper cross-section (wider, thicker, or a parallel layer)
+    [FAIL] current density: 19.23 A/mm2 (limit 15 A/mm2) - on F.Cu at (5.5, 31.3) mm; the copper there needs at least 1.3x the cross-section (wider, thicker, or a parallel layer; more where the current crowds into a via, a pad or the mouth of a neck)
   thermal
     [PASS] hottest point of the board: 85.89 C (limit 100 C) - ambient 40 C
     [PASS] junction of U1: 93.94 C (limit 125 C) - 0.9 W, board under it 83.1 C
@@ -97,11 +97,11 @@ fempcb demo board: FAIL (28 of 37 checks pass)
     [PASS] return loss up to 2.5 GHz: 27.6 dB (limit 15 dB)
     [PASS] eye height at 0.48 Gbit/s: 99.26 % (limit 80 %) - share of the swing, 521 ps edges, channel alone
   crosstalk
-    [FAIL] CLK from RST: 2.856 % (limit 2 %) - near end, 11.2 mm side by side at 0.20 mm on F.Cu; about 1.2x the centre spacing, or a shorter run side by side, would meet the limit
+    [FAIL] CLK from RST: 2.856 % (limit 2 %) - near end, 11.2 mm side by side at 0.20 mm on F.Cu; about 1.2x the centre spacing would meet the limit
   timing
     [PASS] USB: delay spread: 0.5619 ps (limit 5 ps) - USB_P 224.3 ps, USB_N 223.8 ps
   plane impedance +3V3
-    [FAIL] |Z| at U2 up to 200 MHz: 710.6 mohm (limit 165 mohm) - worst at 196 MHz; 1 x 22 nF, 1 x 10 nF, 3 x 4.7 nF, 2 x 2.2 nF, 2 x 1 nF beside U2 would bring it to 160 mohm (each with 1.8 nH of loop)
+    [FAIL] |Z| at U2 up to 200 MHz: 710.6 mohm (limit 165 mohm) - worst at 196 MHz; 1 x 22 nF, 1 x 10 nF, 3 x 4.7 nF, 2 x 2.2 nF, 2 x 1 nF beside U2 would bring it to 160 mohm (each with 1.8 nH of loop, at the pins: every millimetre away adds plane inductance, so place them first and run again)
 ```
 
 The report marks every failed check that has a place on the board:

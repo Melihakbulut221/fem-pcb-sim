@@ -143,7 +143,8 @@ class DecapSuggestion:
         parts = ", ".join(f"{n} x {val(c)}" for c, n in self.added)
         if self.met:
             return (f"{parts} beside {self.port} would bring it to {self.z_after * 1e3:.0f} mohm "
-                    f"(each with {self.esl * 1e9:.2g} nH of loop)")
+                    f"(each with {self.esl * 1e9:.2g} nH of loop, at the pins: every millimetre "
+                    "away adds plane inductance, so place them first and run again)")
         return (f"not met with {self.count} more capacitors of {self.esl * 1e9:.2g} nH loop each "
                 f"(best {self.z_after * 1e3:.0f} mohm at {self.f_after / 1e6:.3g} MHz with {parts}): "
                 "the mounting inductance or the plane spacing has to come down")

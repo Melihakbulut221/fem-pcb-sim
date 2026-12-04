@@ -12,13 +12,27 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.10.4-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.4-py3-none-any.whl matplotlib` |
+| `fempcb-0.10.5-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.5-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
 
-**New in 0.10.4**
+**New in 0.10.5**
+
+The advice of a failed check, tried out by doing what it says and running again:
+
+- Via current: the number of vias to add is worked out place by place with a margin; pooled over all places it was too small when several were over the limit
+- Air speed: a side of the board that is closed off stays closed in the search (it used to blow over both)
+- Crosstalk: no more "1.0x the spacing"; far-end failures get a spacing and a longest run
+- Timing: every net that needs track is named with its length, not only the fastest
+- Current density: the factor is rounded up and no longer calls every hot spot a neck
+- New advice: a failed drop names the resistance factor, a failed impedance the `synth` call that gives the width; the capacitor proposal says that it holds at the pins
+- A value exactly at its limit passes
+
+HyperLynx `.hyp` reader, against the format as other exporters write it (hand-made files): perimeter arcs and polygon curves run counter-clockwise, layer names in any case, oblong pads, inline vias, voids listed before their polygon, closed polylines, copper weight in metric files, files without a stackup; pins with an unknown pad stack and plane layers with no copper drawn are reported
+
+**In 0.10.4**
 
 Impedance scan, found by checking it against closed forms:
 

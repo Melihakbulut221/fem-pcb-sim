@@ -315,7 +315,8 @@ def _check(checks, group, name, value, limit, unit, detail="", lower=False):
     elif value is None or not np.isfinite(value):
         status = "warn"
     else:
-        status = "pass" if (value >= limit if lower else value <= limit) else "fail"
+        slack = 1e-9 * max(abs(limit), 1e-12)                # a value exactly at its limit meets it
+        status = "pass" if (value >= limit - slack if lower else value <= limit + slack) else "fail"
     checks.append(Check(group, name, None if value is None else float(value), limit, unit, status, detail))
     return status
 
@@ -486,6 +487,10 @@ def run_project(proj, layout=None, progress=None):
         elif name is not None:
             _check(res.checks, g, f"voltage drop at {name}", 100 * drop / r.v_max, lim["drop_percent"], "%",
                    f"{drop * 1e3:.1f} mV of {r.v_max:g} V")
+            if res.checks[-1].status == "fail":
+                res.checks[-1].detail += (f"; the path needs {np.ceil(1000 * drop / r.v_max / lim['drop_percent']) / 10:.1f}x "
+                                          "less resistance: the voltage map shows where it is lost "
+                                          "(a neck, few vias, a long thin pour)")
             if name in a.sinks and a.sinks[name][0]:
                 _place(res.checks, a.sinks[name][0][0].x, a.sinks[name][0][0].y)
             if lim["drop_mv"] is not None:
@@ -496,8 +501,10 @@ def run_project(proj, layout=None, progress=None):
         if layer is not None:
             _place(res.checks, x, y, layer)
         if st == "fail":
-            res.checks[-1].detail += (f"; the neck needs about {jm * 1e-6 / lim['current_density_a_mm2']:.1f}x "
-                                      "the copper cross-section (wider, thicker, or a parallel layer)")
+            need = np.ceil(10 * jm * 1e-6 / lim["current_density_a_mm2"]) / 10
+            res.checks[-1].detail += (f"; the copper there needs at least {need:.1f}x the cross-section "
+                                      "(wider, thicker, or a parallel layer; more where the current "
+                                      "crowds into a via, a pad or the mouth of a neck)")
         if r.vias:
             v = r.vias[0]
             st = _check(res.checks, g, "via current", r.via_max, lim["via_current_a"], "A",
@@ -505,8 +512,11 @@ def run_project(proj, layout=None, progress=None):
             _place(res.checks, v.x, v.y)
             if st == "fail":
                 over = [q for q in r.vias if q.current > lim["via_current_a"]]
-                extra = int(np.ceil(sum(q.current for q in over) / lim["via_current_a"])) - len(over)
-                res.checks[-1].detail += f"; {len(over)} barrels over the limit, add about {max(extra, 1)} vias beside them"
+                # each place on its own, with a fifth in hand: neighbours never share equally
+                extra = sum(max(1, int(np.ceil(1.2 * q.current / lim["via_current_a"])) - 1) for q in over)
+                res.checks[-1].detail += (f"; {len(over)} barrel{'s' if len(over) > 1 else ''} over the limit, "
+                                          f"add about {extra} via{'s' if extra > 1 else ''} beside "
+                                          f"{'them' if len(over) > 1 else 'it'} (in proportion to their currents)")
         _check(res.checks, g, "copper loss", r.power, None, "W")
         res.warnings += [f"{label}: {w}" for w in r.warnings]
 
@@ -532,8 +542,9 @@ def run_project(proj, layout=None, progress=None):
             speeds = [v for v in (0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0)
                       if forced_convection_h(v, max(x1 - x0, 1e-3)) > max(keep)]
 
-            def cool(v):
-                th.h_top = th.h_bot = forced_convection_h(v, max(x1 - x0, 1e-3))
+            def cool(v):                                     # a side that is closed off stays closed
+                h = forced_convection_h(v, max(x1 - x0, 1e-3))
+                th.h_top, th.h_bot = (h if keep[0] > 0 else 0.0), (h if keep[1] > 0 else 0.0)
                 q = th.solve()
                 return ((lim["board_temp_c"] is None or q.t_max <= lim["board_temp_c"])
                         and all(c.limit is None or c.junction <= c.limit for c in q.components)), q
@@ -548,8 +559,10 @@ def run_project(proj, layout=None, progress=None):
                 found = speeds[lo]
             th.h_top, th.h_bot = keep
             res.cooling = found
-            hot_checks[0].detail += (f"; about {found:g} m/s of air over the board would meet every thermal limit"
-                                     if found else "; air up to 8 m/s over the bare board would not be enough: "
+            sides = "" if min(keep) > 0 else " (on the side that is open to air)"
+            hot_checks[0].detail += (f"; about {found:g} m/s of air over the board{sides} would meet every "
+                                     "thermal limit" if found else
+                                     "; air up to 8 m/s over the bare board would not be enough: "
                                      "it needs a heat sink, a path to the chassis or more copper")
         res.warnings += list(rt.warnings)
         if tp.get("transient_s"):
@@ -606,6 +619,9 @@ def run_project(proj, layout=None, progress=None):
                             dev = 100 * max(abs(n.z_min - t["z0"]), abs(n.z_max - t["z0"])) / t["z0"]
                             _check(res.checks, "impedance", f"{n.net}, target {t['z0']:g} ohm", dev, tol, "% off",
                                    f"Z0 {n.z_min:.1f} .. {n.z_max:.1f} ohm over {n.length / MM:.1f} mm")
+                            if res.checks[-1].status == "fail" and n.layers:
+                                res.checks[-1].detail += (f"; fempcb synth <board> --layer {n.layers[0]} --z0 "
+                                                          f"{t['z0']:g} gives the width that meets it")
                     if n.unreferenced > 0:
                         _check(res.checks, "impedance", f"{n.net} length without a reference plane",
                                n.unreferenced / MM, lim["max_unreferenced_mm"], "mm")
@@ -731,10 +747,13 @@ def run_project(proj, layout=None, progress=None):
             if others > 1:
                 res.checks[-1].detail += (f"; {others} aggressors, at most {100 * max(xr.total(c.victim)):.2f} % "
                                           "if all switch together")
-            if res.checks[-1].status == "fail" and c.next >= c.fext:
-                # backward coupling falls roughly with the square of the centre distance
-                res.checks[-1].detail += (f"; about {np.sqrt(100 * c.worst / limit):.1f}x the centre spacing, "
-                                           "or a shorter run side by side, would meet the limit")
+            if res.checks[-1].status == "fail":
+                # coupling falls roughly with the square of the centre distance
+                k = max(1.1, np.ceil(10 * np.sqrt(100 * c.worst / limit)) / 10)
+                res.checks[-1].detail += f"; about {k:.1f}x the centre spacing would meet the limit"
+                if c.next < c.fext:                          # the far end grows with the length
+                    res.checks[-1].detail += (f", or a run side by side of at most "
+                                              f"{c.length * limit / (100 * c.worst) / MM:.1f} mm")
         res.checks.append(Check("crosstalk", "coupled pairs of nets found", float(len(xr.couplings)), None, "", "info",
                                 f"rise time {xr.rise_time * 1e12:g} ps, gaps up to {xp.get('max_gap_mm', 0.5):g} mm"))
         res.warnings += [f"crosstalk: {w}" for w in xr.warnings]
@@ -761,8 +780,10 @@ def run_project(proj, layout=None, progress=None):
                     _check(res.checks, "timing", f"{g.name}: delay spread", g.spread * 1e12, g.max_skew * 1e12,
                            "ps", detail)
                     if res.checks[-1].status == "fail":
-                        res.checks[-1].detail += (f"; {fast.add_length / MM:.2f} mm more track on {fast.layer} "
-                                                  f"for {fast.net} would close it")
+                        short = [n for n in g.nets if -n.behind > g.max_skew]
+                        res.checks[-1].detail += "; more track would close it: " + ", ".join(
+                            f"{n.add_length / MM:.2f} mm on {n.layer} for {n.net}" for n in short[::-1][:6]) \
+                            + (" ..." if len(short) > 6 else "")
                         _place(res.checks, fast.x, fast.y, fast.layer)
             res.warnings += [f"timing {g.name}: {w}" for w in g.warnings]
         res.timings["timing"] = time.time() - t0
