@@ -99,6 +99,12 @@ def _layout_parsers(sub):
     p.add_argument("--limit", type=int, default=25, help="rows to print")
     p.add_argument("--plot", help="PNG of the tracks coloured by impedance")
     p.add_argument("--csv", help="CSV with every net")
+    p = sub.add_parser("xtalk", help="crosstalk between tracks that run side by side")
+    p.add_argument("board")
+    p.add_argument("--nets", action="append", help="victim net name pattern, e.g. 'USB_*' (repeatable)")
+    p.add_argument("--rise", type=float, default=1000.0, help="aggressor rise time, ps")
+    p.add_argument("--max-gap", type=float, default=0.5, help="largest edge-to-edge gap looked at, mm")
+    p.add_argument("--limit", type=int, default=25, help="rows to print")
     p = sub.add_parser("pdnz", help="impedance of a power plane with its decoupling capacitors")
     p.add_argument("board")
     p.add_argument("--net", required=True)
@@ -265,6 +271,14 @@ def _cmd_zscan(a):
     return 0
 
 
+def _cmd_xtalk(a):
+    from .layout import read_layout
+    from .xtalk import CrosstalkScan
+    r = CrosstalkScan(read_layout(a.board), nets=a.nets, rise_time=a.rise * 1e-12, max_gap=a.max_gap * 1e-3).run()
+    print(r.summary(a.limit))
+    return 0
+
+
 def _cmd_pdnz(a):
     from .layout import read_layout
     from .planepair import plane_pair, port_at
@@ -351,7 +365,7 @@ def _cmd_gui(a):
 
 
 _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
-                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz,
+                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk,
                 "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare, "netsp": _cmd_netsp}
 
 

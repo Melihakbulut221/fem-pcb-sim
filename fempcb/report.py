@@ -244,6 +244,27 @@ def html_report(result, figs=None):
             p.append(_img(figs[f"chan_{k}"], "insertion and return loss"))
         p.append("</div>")
 
+    if result.crosstalk is not None:
+        x = result.crosstalk
+        p.append("<h2>Crosstalk between neighbouring tracks</h2><div class=card>")
+        p.append(_checks_table([c for c in result.checks if c.group == "crosstalk"]))
+        p.append(f"<p class=mute>Tracks of different nets that run parallel on a layer are solved as a coupled "
+                 f"line on the board's stackup. Noise on a matched victim as a share of the aggressor's swing, "
+                 f"for a {x.rise_time * 1e12:g} ps rise time.</p>")
+        if x.couplings:
+            p.append("<table><tr><th>victim</th><th>aggressor</th><th>layer</th><th class=n>side by side (mm)</th>"
+                     "<th class=n>gap (mm)</th><th class=n>near end (%)</th><th class=n>far end (%)</th>"
+                     "<th class=n>at (mm)</th></tr>")
+            for c in x.couplings[:20]:
+                p.append(f"<tr><td>{_e(c.victim)}</td><td>{_e(c.aggressor)}</td><td>{_e(c.layer)}</td>"
+                         f"<td class=n>{c.length * 1e3:.1f}</td><td class=n>{c.gap * 1e3:.2f}</td>"
+                         f"<td class=n>{100 * c.next:.2f}</td><td class=n>{100 * c.fext:.2f}</td>"
+                         f"<td class=n>{c.x * 1e3:.1f}, {c.y * 1e3:.1f}</td></tr>")
+            p.append("</table>")
+            if len(x.couplings) > 20:
+                p.append(f"<p class=mute>{len(x.couplings) - 20} weaker pairs are in the JSON result.</p>")
+        p.append("</div>")
+
     for net, t in result.tolerance.items():
         kind = "Zdiff" if t.gap is not None else "Z0"
         p.append(f"<h2>{_e(net)}: impedance under manufacturing tolerances</h2><div class=card>"

@@ -431,6 +431,37 @@ def test_via_stub_notch_sits_at_the_quarter_wave_frequency():
     assert not r2.stubs and r2.insertion_loss_db().max() < 3
 
 
+def test_crosstalk_of_two_parallel_microstrips():
+    from fempcb.xtalk import CrosstalkScan
+    w, gap, h, er, cu = 0.2e-3, 0.2e-3, 0.11e-3, 4.1, 35e-6
+    lay = Layout("xt")
+    lay.stackup = [StackLayer("F.Cu", "copper", cu), StackLayer("d1", "dielectric", h, er, 0.02),
+                   StackLayer("B.Cu", "copper", cu)]
+    lay.outline = [rect(0, 0, 120, 20)]
+    lay.polygons.append(Polygon("B.Cu", "GND", rect(0, 0, 120, 20)))
+    lay.tracks.append(Track("F.Cu", "A", 10 * MM, 10 * MM, 110 * MM, 10 * MM, w))
+    lay.tracks.append(Track("F.Cu", "B", 30 * MM, 10 * MM + w + gap, 80 * MM, 10 * MM + w + gap, w))
+    lay.tracks.append(Track("F.Cu", "C", 10 * MM, 14 * MM, 110 * MM, 14 * MM, w))        # too far away
+    lay.tracks.append(Track("F.Cu", "D", 60 * MM, 5 * MM, 60 * MM, 9.5 * MM, w))         # not parallel
+    pair = presets.microstrip(w, h, er, cu, 0.02, n=2, s=gap).solve(refine=0.5).pair()
+    td = 50e-3 * np.sqrt(0.5 * (pair["eps_odd"] + pair["eps_even"])) / 299792458.0
+    slow = CrosstalkScan(lay, rise_time=5e-9).run()
+    assert {(c.victim, c.aggressor) for c in slow.couplings} == {("A", "B"), ("B", "A")}
+    c = slow.worst("A")
+    assert c.length == pytest.approx(50e-3, rel=1e-6) and c.gap == pytest.approx(gap, rel=1e-6)
+    assert c.k_next == pytest.approx(pair["k_next"], rel=0.03)
+    assert c.next == pytest.approx(pair["k_next"] * 2 * td / 5e-9, rel=0.03)          # short against the edge
+    assert c.fext == pytest.approx(abs(pair["k_fext"]) * td / 5e-9, rel=0.05)
+    fast = CrosstalkScan(lay, nets="A", rise_time=100e-12).run()
+    assert [q.victim for q in fast.couplings] == ["A"]
+    assert fast.worst().next == pytest.approx(pair["k_next"], rel=0.03)              # saturated
+    assert 0.02 < fast.worst().next < 0.08
+    # the two tracks of a differential pair do not disturb each other
+    for t in lay.tracks[:2]:
+        t.net = {"A": "TX_P", "B": "TX_N"}[t.net]
+    assert not CrosstalkScan(lay, rise_time=100e-12).run().couplings
+
+
 # ---------------------------------------------------------- plane impedance
 def test_plane_cavity_capacitance_and_resonance():
     a, b, d, er = 0.10, 0.08, 0.1e-3, 4.3
@@ -478,6 +509,7 @@ def test_demo_project_finds_the_planted_faults(demo_result):
     assert r.transient is not None and abs(r.transient.t_max - r.thermal.t_max) < 3.0
     assert set(r.dc) == {"+3V3", "+5V", "GND (return of +3V3)"} and "+3V3" in r.pdn and "USB_P" in r.tolerance
     assert status[("channel CLK", "insertion loss up to 3 GHz")] == "pass"
+    assert status[("crosstalk", "CLK from RST")] == "fail" and r.crosstalk.worst("CLK").length > 10e-3
 
 
 def test_reports(demo_result):
@@ -537,6 +569,7 @@ def test_cli_run_exit_code_and_outputs(tmp_path):
     assert code == 1                                          # the demo has faults
     assert (tmp_path / "p.html").stat().st_size > 50_000
     proj["limits"].update(current_density_a_mm2=100.0, via_current_a=5.0)
+    proj["crosstalk"]["max_percent"] = 5.0
     (tmp_path / "p.json").write_text(json.dumps(proj))
     assert main(["run", str(tmp_path / "p.json"), "--no-report"]) == 0
 

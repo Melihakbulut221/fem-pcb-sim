@@ -159,6 +159,22 @@ def build_xsection(layout, layer, width, ref_up, ref_down, n=1, gap=None, sigma=
     return xs
 
 
+def pair_partner(net, nets):
+    """The other net of a differential pair named like one (``X_P`` /
+    ``X_N``, ``X+`` / ``X-``, ``XDP`` / ``XDM``), or None."""
+    m = _PAIR.match(net or "")
+    if not m:
+        return None
+    pol = m.group(2).upper()
+    want = ("N", "-", "DN", "DM") if pol in ("P", "+", "DP") else ("P", "+", "DP")
+    for other in nets:
+        if other != net:
+            q = _PAIR.match(other)
+            if q and q.group(1) == m.group(1) and q.group(2).upper() in want:
+                return other
+    return None
+
+
 class ImpedanceScan:
     """Impedance of the routed tracks of a :class:`fempcb.layout.Layout`.
 

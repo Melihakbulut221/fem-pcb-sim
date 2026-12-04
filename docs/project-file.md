@@ -14,6 +14,8 @@ temperatures degrees Celsius, everything else SI.
   "rails": [ ... ],
   "thermal": { ... },
   "impedance": { ... },
+  "channels": [ ... ],
+  "crosstalk": { ... },
   "pdn": [ ... ]
 }
 ```
@@ -121,6 +123,23 @@ the delay. A via is a short coaxial line between the layers the route uses
 barrel is an open stub, and the quarter-wave resonance of the longest stub must
 stay above `min_stub_resonance_hz` (default three times `f_max_hz`). The route must be made of tracks; a net that is connected through
 a copper pour is refused.
+
+## `crosstalk`
+
+```json
+{ "nets": ["CLK", "USB_*"], "rise_time_ps": 200, "max_percent": 5,
+  "max_gap_mm": 0.5, "min_length_mm": 1.0 }
+```
+
+Tracks of other nets that run parallel to the named nets (default: every
+routed net) on the same layer, within `max_gap_mm` edge to edge, are solved
+with them as a coupled line on the board's stackup. For each pair of nets the
+couplings along the route add up to a near-end and a far-end noise, as a share
+of the aggressor's swing, for an aggressor edge of `rise_time_ps` on a matched
+victim. The ten worst victims are each checked against `max_percent`; the
+report lists the twenty strongest pairs with their place on the board. The two
+nets of a differential pair are not aggressors of each other. Runs with no
+reference plane under them are left out and counted in a warning.
 
 ## `pdn`
 

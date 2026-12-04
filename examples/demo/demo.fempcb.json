@@ -107,5 +107,13 @@
       "max_insertion_loss_db": 1.5,
       "min_return_loss_db": 15.0
     }
-  ]
+  ],
+  "crosstalk": {
+    "nets": [
+      "CLK",
+      "USB_*"
+    ],
+    "rise_time_ps": 200.0,
+    "max_percent": 2.0
+  }
 }

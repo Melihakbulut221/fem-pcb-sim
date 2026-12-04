@@ -82,6 +82,7 @@ class ProjectResult:
     pdn: dict = field(default_factory=dict, repr=False)      # net -> (PlaneZResult, spec)
     channels: list = field(default_factory=list, repr=False)  # (NetPathResult, spec)
     tolerance: dict = field(default_factory=dict, repr=False)  # net -> ToleranceResult
+    crosstalk: object = field(default=None, repr=False)      # CrosstalkResult
     checks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     timings: dict = field(default_factory=dict)
@@ -136,6 +137,13 @@ class ProjectResult:
                           "sections": [{"kind": q.kind, "layer": q.layer, "length_mm": q.length / MM,
                                         "z0": None if not np.isfinite(q.z0) else q.z0} for q in r.sections]}
                          for r, _ in self.channels]
+        if self.crosstalk is not None:
+            d["crosstalk"] = {"rise_time_ps": self.crosstalk.rise_time * 1e12,
+                              "couplings": [{"victim": c.victim, "aggressor": c.aggressor, "layer": c.layer,
+                                             "length_mm": c.length / MM, "gap_mm": c.gap / MM,
+                                             "k_backward": c.k_next, "near_end_percent": 100 * c.next,
+                                             "far_end_percent": 100 * c.fext, "x_mm": c.x / MM, "y_mm": c.y / MM}
+                                            for c in self.crosstalk.couplings[:200]]}
         for net, t in self.tolerance.items():
             d["tolerance"][net] = {"layer": t.layer, "width_um": t.width * 1e6,
                                    "gap_um": None if t.gap is None else t.gap * 1e6,
@@ -500,6 +508,36 @@ def run_project(proj, layout=None, progress=None):
             res.warnings += [f"{spec['net']}: {w}" for w in r.warnings]
         res.timings["channels"] = time.time() - t0
 
+    # ---- crosstalk
+    xp = proj.get("crosstalk")
+    if xp:
+        from .xtalk import CrosstalkScan
+        t0 = time.time()
+        say("looking for tracks that run side by side")
+        xr = CrosstalkScan(layout, nets=xp.get("nets"), rise_time=xp.get("rise_time_ps", 1000.0) * 1e-12,
+                           max_gap=xp.get("max_gap_mm", 0.5) * MM, min_length=xp.get("min_length_mm", 1.0) * MM,
+                           refine=(zp or {}).get("refine", 0.5)).run()
+        res.crosstalk = xr
+        limit = xp.get("max_percent", 5.0)
+        seen = []
+        for c in xr.couplings:                       # worst first: one check per victim, the ten worst
+            if c.victim in seen:
+                continue
+            seen.append(c.victim)
+            if len(seen) > 10:
+                break
+            end = "near" if c.next >= c.fext else "far"
+            _check(res.checks, "crosstalk", f"{c.victim} from {c.aggressor}", 100 * c.worst, limit, "%",
+                   f"{end} end, {c.length / MM:.1f} mm side by side at {c.gap / MM:.2f} mm on {c.layer}")
+            if res.checks[-1].status == "fail" and c.next >= c.fext:
+                # backward coupling falls roughly with the square of the centre distance
+                res.checks[-1].detail += (f"; about {np.sqrt(100 * c.worst / limit):.1f}x the centre spacing, "
+                                           "or a shorter run side by side, would meet the limit")
+        res.checks.append(Check("crosstalk", "coupled pairs of nets found", float(len(xr.couplings)), None, "", "info",
+                                f"rise time {xr.rise_time * 1e12:g} ps, gaps up to {xp.get('max_gap_mm', 0.5):g} mm"))
+        res.warnings += [f"crosstalk: {w}" for w in xr.warnings]
+        res.timings["crosstalk"] = time.time() - t0
+
     # ---- plane impedance
     if proj.get("pdn"):
         from .planepair import plane_pair, port_at
@@ -611,4 +649,5 @@ def starter_project(board_path, layout=None):
     }
     if pairs:
         proj["impedance"] = {"targets": [{"nets": pairs[:8], "zdiff": 100.0, "tolerance_percent": 10.0}]}
+        proj["crosstalk"] = {"nets": pairs[:8], "rise_time_ps": 200.0, "max_percent": 5.0}
     return proj
