@@ -420,7 +420,11 @@ class ThermalAnalysis:
             for p, jn in zip(parts, part_nodes):
                 if jn is not None:
                     cap[jn] = RHO_C_PART * p[7] * 1e-3            # a 1 mm slab over the footprint
+            # first step backward Euler, then the second-order backward formula (BDF2):
+            # (3 T[n+1] - 4 T[n] + T[n-1]) / (2 dt), which keeps the curve honest at ~100 steps
             lu_t = fem.factor((A + sp.diags(cap / dt)).tocsr())
+            lu_2 = fem.factor((A + sp.diags(1.5 * cap / dt)).tocsr()) if t_end / dt >= 1.5 else None
+            before = None
             temp = np.full(n, self.t_amb if t_start is None else float(t_start))
             n_steps = max(1, int(round(t_end / dt)))
             history = {"time": [0.0], "board_max": [float(temp[:nl * m].max())],
@@ -428,14 +432,15 @@ class ThermalAnalysis:
                                  for p, jn in zip(parts, part_nodes)}}
             h_rad = np.full(2 * m, h0)
             for step in range(1, n_steps + 1):
-                r = r0 + cap / dt * temp
+                second = before is not None and lu_2 is not None
+                r = r0 + cap / dt * ((2.0 * temp - 0.5 * before) if second else temp)
                 if self.emissivity > 0:
                     surf = np.concatenate([temp[top:top + m], temp[bot:bot + m]])
                     h_rad = self.emissivity * SIGMA_SB * ((surf + 273.15)**2 + ta**2) * (surf + 273.15 + ta)
                     corr = (h0 - h_rad) * area2 * (surf - self.t_amb)
                     r[top:top + m] += corr[:m]
                     r[bot:bot + m] += corr[m:]
-                temp = lu_t.solve(r)
+                before, temp = temp, (lu_2 if second else lu_t).solve(r)
                 history["time"].append(step * dt)
                 history["board_max"].append(float(temp[:nl * m].max()))
                 for p, jn in zip(parts, part_nodes):

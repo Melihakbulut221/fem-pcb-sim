@@ -262,7 +262,7 @@ position.
 
 ## Validation
 
-`pytest` runs 129 tests. Those with a closed-form reference:
+`pytest` runs 130 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -330,8 +330,9 @@ repository yet.
 - With a source `r_series`, the drop is counted from the source pad, after that
   resistance.
 - Conductors are rectangles; the etch angle is not modelled.
-- The warm-up curve is stepped with backward Euler: at the default 100 steps
-  the time to 90 % reads about 5 % long. `thermal.transient_steps` refines it.
+- The warm-up curve is stepped at second order in time (BDF2 after a first
+  backward-Euler step): at the default 100 steps over ten time constants the
+  time to 90 % is within about 1 %; with radiation the coefficient lags one step.
 - Two parts with `theta_jc` whose outlines overlap each cool over their full
   outline, so the shared area convects twice.
 - A cooled edge is exact to within one raster pitch of its length.

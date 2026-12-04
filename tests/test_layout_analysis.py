@@ -1865,3 +1865,18 @@ def test_compare_says_when_the_inputs_changed(tmp_path):
     assert "not given the same inputs" in text and re.search(r"input    ambient_c: 40(\.0)? -> 55(\.0)?", text)
     same, _ = compare_results(a, a)
     assert "input" not in same
+
+
+def test_warm_up_curve_is_second_order_in_time():
+    """One time constant (an isothermal board): 63 % and 90 % of the rise at
+    tau and 2.303 tau, within 1 % at 100 steps over ten time constants."""
+    from fempcb.boardthermal import ThermalAnalysis
+    lay = _poured(20e-3, 20e-3, parts=[("U1", (0.0, 0.0, 20e-3, 20e-3))])
+    th = ThermalAnalysis(lay, pitch=2e-3, h_top=5.0, h_bot=5.0, emissivity=0.0)
+    th.set_power("U1", 0.2)
+    steady = th.solve().t_max
+    tau = float(th._caps.sum()) / (10.0 * 20e-3 * 20e-3)
+    tr = th.solve_transient(10 * tau, steps=100)
+    assert abs(tr.time_to(0.632, final=steady) / tau - 1.0) < 0.01
+    assert abs(tr.time_to(0.9, final=steady) / tau - 2.303) < 0.025
+    assert abs(tr.t_max - steady) < 0.01

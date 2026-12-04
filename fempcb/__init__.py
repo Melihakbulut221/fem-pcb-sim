@@ -23,7 +23,7 @@ um = 1e-6
 mil = 25.4e-6
 oz = 34.8e-6  # thickness of 1 oz/ft^2 copper
 
-__version__ = "0.11.2"
+__version__ = "0.11.3"
 __all__ = ["Board", "CrossSection", "PlaneDC", "TLine", "ThermalBoard", "ThermalLine",
            "TriMesh", "analytic", "effective_k", "mil", "mm", "oz", "presets", "run_board",
            "solve_electrothermal", "solve_line_thermal", "tensor_mesh", "um",
