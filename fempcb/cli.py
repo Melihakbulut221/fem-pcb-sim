@@ -121,6 +121,8 @@ def _layout_parsers(sub):
     p.add_argument("--net", required=True)
     p.add_argument("--from", dest="start", required=True, help="pad at one end, e.g. U2.6")
     p.add_argument("--to", dest="end", required=True, help="pad at the other end")
+    p.add_argument("--partner", help="other net of a differential pair: gives Sdd and the skew")
+    p.add_argument("--zref", type=float, help="reference impedance (default 50, or 100 differential)")
     p.add_argument("--fmax", type=float, default=10e9)
     p.add_argument("--points", type=int, default=400)
     p.add_argument("--out", help="Touchstone .s2p file to write")
@@ -298,13 +300,16 @@ def _cmd_pdnz(a):
 
 def _cmd_netsp(a):
     from .layout import read_layout
-    from .netline import net_sparams
+    from .netline import net_sparams, pair_sparams
     lay = read_layout(a.board)
     freqs = np.linspace(a.fmax / a.points, a.fmax, a.points)
-    r = net_sparams(lay, a.net, a.start, a.end, freqs)
+    if a.partner:
+        r = pair_sparams(lay, a.net, a.partner, a.start, a.end, freqs, z_ref=a.zref or 100.0)
+    else:
+        r = net_sparams(lay, a.net, a.start, a.end, freqs, z_ref=a.zref or 50.0)
     print(r.summary())
     if a.out:
-        write_touchstone(a.out, freqs, r.s)
+        write_touchstone(a.out, freqs, r.s, r.z_ref)
         print(f"wrote {a.out}")
     if a.plot:
         from . import viz

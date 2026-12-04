@@ -10,13 +10,20 @@ impedance of power planes, each against a limit, in one HTML report.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.4.0-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.4.0-py3-none-any.whl matplotlib` |
+| `fempcb-0.5.0-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.5.0-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
 
-**New in 0.4**
+**New in 0.5**
+
+- Differential pairs in the routed-net S-parameters: Sdd of the pair as drawn, skew inside the pair (`partner` in `channels`, `fempcb netsp --partner`)
+- Heat sink on a component (`theta_sa`)
+- Browser interface: "add a check" menu for the ground return, crosstalk and the warm-up run
+- The USB pair of the demo board is drawn as a proper pair
+
+**In 0.4**
 
 - Crosstalk: tracks of different nets that run side by side are found and solved as coupled lines; near-end and far-end noise per victim against a limit (`crosstalk` in the project file, `fempcb xtalk`)
 - Vias in the S-parameters of a route are coaxial sections with the unused barrel as an open stub; the quarter-wave resonance of the longest stub is checked

@@ -230,12 +230,15 @@ def html_report(result, figs=None):
         p.append("</div>")
 
     for k, (r, spec) in enumerate(result.channels):
-        p.append(f"<h2>{_e(r.net)}: route from {_e(r.start)} to {_e(r.end)}</h2><div class=card>")
+        p.append(f"<h2>{_e(r.net)}{' / ' + _e(r.partner) + ' (differential)' if r.partner else ''}: "
+                 f"route from {_e(r.start)} to {_e(r.end)}</h2><div class=card>")
         p.append(_checks_table([c for c in result.checks if c.group == f"channel {r.net}"]))
         vias = sum(q.kind == "via" for q in r.sections)
         bare = sum(q.length for q in r.sections if q.kind == "bare")
         p.append(f"<p class=mute>{r.length * 1e3:.1f} mm in {len(r.sections)} pieces, {vias} vias"
                  + (f", {bare * 1e3:.1f} mm without a reference plane" if bare else "")
+                 + (f", referred to {r.z_ref:g} Ω differential; where the two tracks run side by side the piece "
+                    f"carries the odd mode of the pair" if r.partner else "")
                  + ". Each piece is a transmission line with the cross-section it has on the board; "
                    "a via is a coaxial line with the unused rest of its barrel as an open stub."
                  + (f" Longest stub {r.worst_stub.length * 1e3:.2f} mm, quarter-wave resonance "

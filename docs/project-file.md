@@ -114,7 +114,9 @@ its tolerances (3-sigma) can be set with
 
 ```json
 [ { "net": "CLK", "from": "U2.6", "to": "U7.3", "f_max_hz": 3e9,
-    "max_insertion_loss_db": 1.5, "min_return_loss_db": 15.0, "max_delay_ps": 500 } ]
+    "max_insertion_loss_db": 1.5, "min_return_loss_db": 15.0, "max_delay_ps": 500 },
+  { "net": "USB_P", "partner": "USB_N", "from": "J2.1", "to": "U2.4", "z_ref": 90,
+    "f_max_hz": 2.5e9, "max_insertion_loss_db": 1.5, "max_skew_ps": 5 } ]
 ```
 
 The route of the net between the two pads is followed along its tracks and
@@ -123,7 +125,12 @@ the largest insertion loss and the smallest return loss up to `f_max_hz`, and
 the delay. A via is a short coaxial line between the layers the route uses
 (anti-pad assumed 0.2 mm larger than the via pad all round); the rest of its
 barrel is an open stub, and the quarter-wave resonance of the longest stub must
-stay above `min_stub_resonance_hz` (default three times `f_max_hz`). The route must be made of tracks; a net that is connected through
+stay above `min_stub_resonance_hz` (default three times `f_max_hz`). With `partner` the entry is a differential pair: the route of `net` is
+followed, a piece that runs beside the partner carries the odd mode of the
+coupled pair, and the result is Sdd referred to `z_ref` (default 100 ohm
+differential, 50 ohm for a single net). The skew is the delay of the route
+minus that of the partner's, between the pads of the same two parts (or
+`from_n`, `to_n`). Vias of a pair are still single vias. The route must be made of tracks; a net that is connected through
 a copper pour is refused.
 
 ## `crosstalk`

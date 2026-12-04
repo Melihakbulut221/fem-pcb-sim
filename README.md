@@ -9,7 +9,7 @@ comes in and where it goes, and get one report that answers:
 | How hot does the board get? | layered heat conduction through the real copper of each layer, convection, radiation, chassis contacts | temperature maps, junction temperatures; copper loss and temperature solved together |
 | Are the tracks the impedance they should be? | 2-D field solve of the cross-section each track really has, from the board's own stackup | Z0 / Zdiff per net, delay, length with no reference plane, length over a plane split |
 | Will the impedance survive manufacturing? | response to etch, dielectric, permittivity and copper tolerances | 3-sigma range and yield |
-| What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as coaxial sections with their open stubs, cascaded | insertion loss, return loss, delay, via stub resonance, Touchstone `.s2p` |
+| What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as coaxial sections with their open stubs, cascaded | insertion loss, return loss, delay, via stub resonance, Touchstone `.s2p`; differential pairs as their odd mode, with the skew inside the pair |
 | Which tracks disturb each other? | parallel runs of different nets found on every layer, each solved as a coupled line on the stackup | near-end and far-end noise per victim for a given rise time |
 | Is the power plane quiet? | 2-D Helmholtz cavity of the plane pair with the decoupling capacitors | impedance against frequency, anti-resonances, check against a target |
 
@@ -61,25 +61,36 @@ The demo is a 60 × 40 mm four-layer board with seven faults planted in it. The
 report finds them:
 
 ```text
-fempcb demo board: FAIL (19 of 28 checks pass)
+fempcb demo board: FAIL (23 of 32 checks pass)
   rail +3V3
     [PASS] voltage drop at U3: 0.1722 % (limit 3 %) - 5.7 mV of 3.3 V
-    [FAIL] current density: 25.41 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.7x the copper cross-section
+    [FAIL] current density: 25.41 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm
     [FAIL] via current: 1.172 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 2 barrels over the limit, add about 1 vias beside them
   rail GND (return of +3V3)
     [PASS] supply plus return drop at U3: 0.2727 % (limit 3 %) - 9.0 mV of 3.3 V
-    [FAIL] via current: 3 A (limit 1 A) - via at (14.0, 26.8) mm, drill 0.30 mm; 3 barrels over the limit, add about 3 vias beside them
+    [FAIL] current density: 32.05 A/mm2 (limit 15 A/mm2) - on In1.Cu at (14.0, 26.8) mm
+    [FAIL] via current: 3 A (limit 1 A) - via at (14.0, 26.8) mm, drill 0.30 mm; 2 barrels over the limit, add about 3 vias beside them
+  rail +5V
+    [PASS] voltage drop at U1.1: 0.04386 % (limit 3 %) - 2.2 mV of 5 V
+    [FAIL] current density: 19.23 A/mm2 (limit 15 A/mm2) - on F.Cu at (5.5, 31.3) mm
   thermal
     [PASS] hottest point of the board: 85.91 C (limit 100 C) - ambient 40 C
-    [PASS] junction of U2: 92.76 C (limit 105 C) - 1.2 W, board under it 83.6 C
-    [INFO] time to 90 % of the warm-up: 198 s - board reaches 85.9 C after 900 s (steady 85.9 C)
+    [PASS] junction of U1: 93.95 C (limit 125 C) - 0.9 W, board under it 83.2 C
+    [PASS] junction of U2: 92.75 C (limit 105 C) - 1.2 W, board under it 83.6 C
+    [PASS] junction of U3: 88.03 C (limit 105 C) - 0.4 W, board under it 80.0 C
   impedance
-    [PASS] USB_P differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_N
+    [PASS] USB_N differential, target 90 ohm: 4.214 % off (limit 10 % off) - Zdiff 93.8 ohm with USB_P
+    [PASS] USB_P differential, target 90 ohm: 4.214 % off (limit 10 % off) - Zdiff 93.8 ohm with USB_N
+    [PASS] CLK, target 50 ohm: 1.7 % off (limit 10 % off) - Z0 49.2 .. 49.2 ohm over 69.8 mm
     [FAIL] CLK length over a plane gap: 2.452 mm (limit 0 mm)
-    [FAIL] USB_P manufacturing yield: 97.33 % (limit 99 %) - 3-sigma range 84.3 .. 102.0 ohm on F.Cu
+    [FAIL] USB_P manufacturing yield: 95.47 % (limit 99 %) - 3-sigma range 85.2 .. 102.8 ohm on F.Cu
   channel CLK
     [PASS] insertion loss up to 3 GHz: 0.8477 dB (limit 1.5 dB) - U2.6 to U3.3, 69.8 mm
     [PASS] return loss up to 3 GHz: 39.46 dB (limit 15 dB)
+  channel USB_P
+    [PASS] skew inside the pair: 0.5268 ps (limit 5 ps) - USB_P is +0.10 mm against USB_N
+    [PASS] insertion loss up to 2.5 GHz: 0.3965 dB (limit 1.5 dB) - J2.1 to U2.4, 39.8 mm
+    [PASS] return loss up to 2.5 GHz: 27.6 dB (limit 15 dB)
   crosstalk
     [FAIL] CLK from RST: 2.856 % (limit 2 %) - near end, 11.2 mm side by side at 0.20 mm on F.Cu
   plane impedance +3V3
@@ -137,7 +148,7 @@ works as a CI gate on the board file. The project format is described in
 | `fempcb heat board --power U1=1.2 --power Q3=0.8 --airflow 1.5` | board temperature |
 | `fempcb zscan board --nets 'USB_*' --csv z.csv` | impedance of routed tracks |
 | `fempcb synth board --layer In2.Cu --zdiff 100 --gap 0.15 --tolerance` | width for a target impedance on this stackup, with the manufacturing spread |
-| `fempcb netsp board --net CLK --from U2.6 --to U7.3 --out clk.s2p` | S-parameters of the route of a net between two pads |
+| `fempcb netsp board --net CLK --from U2.6 --to U7.3 --out clk.s2p` | S-parameters of the route of a net between two pads; `--partner USB_N` for a differential pair (Sdd, skew) |
 | `fempcb xtalk board --nets 'USB_*' --rise 200` | crosstalk from tracks that run beside the named nets |
 | `fempcb pdnz board --net +3V3 --port U1` | plane impedance with the capacitors on the net |
 | `fempcb compare old.json new.json` | what changed between two runs (two board revisions); exit code 1 if a check got worse |
@@ -220,7 +231,7 @@ position.
 
 ## Validation
 
-`pytest` runs 83 tests. Those with a closed-form reference:
+`pytest` runs 85 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -273,7 +284,7 @@ repository yet.
 
 ## Status
 
-Version 0.4. Written and tested on macOS and in CI on Linux, Windows and
+Version 0.5. Written and tested on macOS and in CI on Linux, Windows and
 macOS. What has *not* been verified yet: real Altium Designer files (see
 above), the KiCad plugin inside a running KiCad, any comparison with
 measurement. The numbers are first-pass engineering estimates of the kind a

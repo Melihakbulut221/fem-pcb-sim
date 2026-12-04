@@ -53,6 +53,9 @@ class NetPathResult:
     z_ref: float = 50.0
     warnings: list = field(default_factory=list)
     stubs: list = field(default_factory=list)     # ViaStub of every via the route passes
+    partner: str = None                           # other half, when this is a differential result
+    skew: float = 0.0                             # delay of this route minus that of the partner, s
+    length_n: float = 0.0
 
     @property
     def worst_stub(self):
@@ -69,9 +72,15 @@ class NetPathResult:
         vias = sum(s.kind == "via" for s in self.sections)
         bare = sum(s.length for s in self.sections if s.kind == "bare")
         z = [s.z0 for s in self.sections if s.kind == "line"]
-        out = [f"net {self.net}: {self.start} to {self.end}, {self.length * 1e3:.1f} mm, {vias} vias, "
+        zd = [2 * s.z0 for s in self.sections if s.kind == "pair"]
+        out = [f"net {self.net}" + (f" with {self.partner} (differential, {self.z_ref:g} ohm)" if self.partner else "")
+               + f": {self.start} to {self.end}, {self.length * 1e3:.1f} mm, {vias} vias, "
                f"delay {self.delay * 1e12:.0f} ps"
-               + (f", Z0 {min(z):.1f} .. {max(z):.1f} ohm" if z else "")]
+               + (f", Zdiff {min(zd):.1f} .. {max(zd):.1f} ohm" if zd else "")
+               + (f", Z0 {min(z):.1f} .. {max(z):.1f} ohm" if z and not zd else "")]
+        if self.partner:
+            out.append(f"  skew inside the pair {self.skew * 1e12:+.1f} ps "
+                       f"({(self.length - self.length_n) * 1e3:+.2f} mm of length)")
         if self.stubs:
             q = self.worst_stub
             out.append(f"  {len(self.stubs)} via stubs, longest {q.length * 1e3:.2f} mm at "
@@ -200,7 +209,68 @@ def trace_path(layout, net, start, end):
     return path[::-1]
 
 
-def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=None, antipad_clearance=0.2e-3):
+def _partner_gap(tracks, t, mx, my, max_gap):
+    """Edge-to-edge gap from the middle of track ``t`` to a parallel track of
+    the other half of its pair (None when there is none within ``max_gap``)."""
+    ux, uy = (t.x1 - t.x0) / t.length, (t.y1 - t.y0) / t.length
+    best = None
+    for q in tracks:
+        if q.layer != t.layer:
+            continue
+        vx, vy = (q.x1 - q.x0) / q.length, (q.y1 - q.y0) / q.length
+        if abs(ux * vy - uy * vx) > 0.09:                      # more than 5 degrees apart
+            continue
+        along = (mx - q.x0) * vx + (my - q.y0) * vy
+        if not -0.25 * t.length <= along <= q.length + 0.25 * t.length:
+            continue
+        gap = abs((mx - q.x0) * vy - (my - q.y0) * vx) - 0.5 * (t.width + q.width)
+        if 0 < gap <= max_gap and (best is None or gap < best):
+            best = gap
+    return best
+
+
+def _odd_mode(tl, freqs):
+    """Propagation constant and impedance of the odd mode of a solved pair."""
+    gamma, z0 = np.empty(len(freqs), complex), np.empty(len(freqs), complex)
+    for k, f in enumerate(freqs):
+        R, L, G, C = tl.rlgc(f)
+        wk = 2 * np.pi * f
+        z = 0.5 * (R[0, 0] + R[1, 1]) - R[0, 1] + 1j * wk * (0.5 * (L[0, 0] + L[1, 1]) - L[0, 1])
+        y = 0.5 * (G[0, 0] + G[1, 1]) - G[0, 1] + 1j * wk * (0.5 * (C[0, 0] + C[1, 1]) - C[0, 1])
+        gamma[k], z0[k] = np.sqrt(z * y), np.sqrt(z / y)
+    return gamma, z0
+
+
+def pair_sparams(layout, net_p, net_n, start, end, freqs, z_ref=100.0, refine=0.5, scan=None,
+                 start_n=None, end_n=None, **kw):
+    """Differential S-parameters (Sdd) of a routed pair from the pad
+    ``start`` to the pad ``end`` of ``net_p``.
+
+    The route of ``net_p`` is followed; where the other half runs beside it
+    the piece carries the odd mode of the coupled pair, elsewhere it is a
+    single line.  The result is referred to ``z_ref`` differential.  The pads
+    of ``net_n`` are taken on the same two parts unless given.  ``skew`` of
+    the result is the delay of the P route minus that of the N route.
+    """
+    def other(spec):
+        ref = spec.split(".")[0]
+        pads = [p for p in layout.net_pads(net_n) if p.ref == ref]
+        if not pads:
+            raise ValueError(f"{net_n!r} has no pad on {ref}: name its ends with start_n and end_n")
+        return f"{ref}.{pads[0].number}"
+    scan = scan or ImpedanceScan(layout, refine=refine)
+    rp = net_sparams(layout, net_p, start, end, freqs, 0.5 * z_ref, refine, scan, partner=net_n, **kw)
+    rn = net_sparams(layout, net_n, start_n or other(start), end_n or other(end), freqs, 0.5 * z_ref, refine,
+                     scan, partner=net_p, **kw)
+    rp.partner, rp.z_ref = net_n, z_ref
+    rp.skew = rp.delay - rn.delay
+    rp.length_n = rn.length
+    rp.stubs = rp.stubs + rn.stubs
+    return rp
+
+
+def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=None, antipad_clearance=0.2e-3,
+                partner=None, pair_gap=None):
     """S-parameters of the route of ``net`` from pad ``start`` to pad ``end``.
 
     A via is a short coaxial line (the barrel inside its anti-pads, taken as
@@ -221,6 +291,8 @@ def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=Non
         A, B, C, D = A * a + B * c, A * b + B * d, C * a + D * c, C * b + D * d
 
     cache, sections, warnings = {}, [], []
+    mates = [q for q in layout.tracks if q.net == partner and q.length > 0] if partner else []
+    coupled_len = 0.0
     length = delay = 0.0
     z_cu = layout.layer_z()
     diel = [l for l in layout.stackup if l.kind == "dielectric"]
@@ -263,20 +335,33 @@ def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=Non
             sections.append(Section("bare", t.layer, ell, t.width))
             delay += ell / C0 * 1.8
             continue
-        key = id(tl)
-        if key not in cache:
-            gz = [tl.gamma_z0(f) for f in freqs]
-            cache[key] = (np.array([q[0] for q in gz]), np.array([q[1] for q in gz]))
-        gamma, z0 = cache[key]
+        gap = _partner_gap(mates, t, mx, my, pair_gap or max(4 * t.width, 0.5e-3)) if mates else None
+        if gap is not None:                         # beside its mate: the odd mode of the pair
+            tl2 = scan._solve(t.layer, t.width, refs[0], refs[1], gap=max(round(gap / 5e-6) * 5e-6, 20e-6))
+            key = id(tl2)
+            if key not in cache:
+                cache[key] = _odd_mode(tl2, freqs) + (tl2.pair(),)
+            gamma, z0, pr = cache[key]
+            z_nom, eps = float(pr["z_odd"]), float(pr["eps_odd"])
+            coupled_len += ell
+        else:
+            key = id(tl)
+            if key not in cache:
+                gz = [tl.gamma_z0(f) for f in freqs]
+                cache[key] = (np.array([q[0] for q in gz]), np.array([q[1] for q in gz]))
+            gamma, z0 = cache[key][:2]
+            z_nom, eps = float(tl.z0), float(tl.eps_eff)
         ch, sh = np.cosh(gamma * ell), np.sinh(gamma * ell)
         cascade(ch, z0 * sh, sh / z0, ch)
-        sections.append(Section("line", t.layer, ell, t.width, float(tl.z0), float(tl.eps_eff)))
-        delay += ell * np.sqrt(tl.eps_eff) / C0
+        sections.append(Section("pair" if gap is not None else "line", t.layer, ell, t.width, z_nom, eps))
+        delay += ell * np.sqrt(eps) / C0
     if any(s.kind == "bare" for s in sections):
         warnings.append("part of the route has no reference plane; that part is a rough inductance only")
     if any(s.kind == "via" for s in sections):
         warnings.append(f"vias are a coaxial line with an assumed anti-pad {antipad_clearance * 1e3:.2f} mm "
                         "larger than the via pad all round; pad capacitance is left out")
+    if partner and coupled_len < 0.5 * sum(q.length for q in sections if q.kind in ("line", "pair")):
+        warnings.append(f"less than half of the route runs beside {partner}: the rest is taken as two single lines")
     den = A + B / z_ref + C * z_ref + D
     s = np.empty((len(freqs), 2, 2), complex)
     s[:, 0, 0] = (A + B / z_ref - C * z_ref - D) / den

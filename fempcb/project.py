@@ -128,7 +128,9 @@ class ProjectResult:
                 "frequency_hz": [float(f) for f in r.freqs],
                 "z_ohm": {k: [float(abs(v)) for v in z] for k, z in r.z.items()},
                 "anti_resonances": {k: [{"f_hz": f, "z_ohm": z} for f, z in r.resonances(k)] for k in r.z}}
-        d["channels"] = [{"net": r.net, "from": r.start, "to": r.end, "length_mm": r.length / MM,
+        d["channels"] = [{"net": r.net, "partner": r.partner, "z_ref_ohm": r.z_ref,
+                          "skew_ps": r.skew * 1e12 if r.partner else None,
+                          "from": r.start, "to": r.end, "length_mm": r.length / MM,
                           "delay_ps": r.delay * 1e12, "frequency_hz": [float(f) for f in r.freqs],
                           "insertion_loss_db": [float(v) for v in r.insertion_loss_db()],
                           "return_loss_db": [float(v) for v in r.return_loss_db()],
@@ -480,17 +482,26 @@ def run_project(proj, layout=None, progress=None):
 
     # ---- routed channels
     if proj.get("channels"):
-        from .netline import net_sparams
+        from .netline import net_sparams, pair_sparams
         t0 = time.time()
         scan = ImpedanceScan(layout, refine=(zp or {}).get("refine", 0.5))
         for spec in proj["channels"]:
             say(f"S-parameters of {spec['net']}")
             f_hi = float(spec.get("f_max_hz", 5e9))
             freqs = np.linspace(f_hi / 200, 2 * f_hi, 400)
-            r = net_sparams(layout, spec["net"], spec["from"], spec["to"], freqs, scan=scan)
+            if spec.get("partner"):                 # a differential pair: Sdd, referred to its target
+                r = pair_sparams(layout, spec["net"], spec["partner"], spec["from"], spec["to"], freqs,
+                                 z_ref=spec.get("z_ref", 100.0), scan=scan,
+                                 start_n=spec.get("from_n"), end_n=spec.get("to_n"))
+            else:
+                r = net_sparams(layout, spec["net"], spec["from"], spec["to"], freqs,
+                                z_ref=spec.get("z_ref", 50.0), scan=scan)
             res.channels.append((r, spec))
             g = f"channel {spec['net']}"
             band = freqs <= f_hi
+            if r.partner:
+                _check(res.checks, g, "skew inside the pair", abs(r.skew) * 1e12, spec.get("max_skew_ps"), "ps",
+                       f"{spec['net']} is {(r.length - r.length_n) / MM:+.2f} mm against {r.partner}")
             _check(res.checks, g, f"insertion loss up to {f_hi / 1e9:g} GHz", float(r.insertion_loss_db()[band].max()),
                    spec.get("max_insertion_loss_db"), "dB", f"{spec['from']} to {spec['to']}, {r.length / MM:.1f} mm")
             _check(res.checks, g, f"return loss up to {f_hi / 1e9:g} GHz", float(r.return_loss_db()[band].min()),

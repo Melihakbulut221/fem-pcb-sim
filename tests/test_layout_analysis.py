@@ -411,6 +411,42 @@ def test_routed_net_sparams(demo, tmp_path):
     assert (tmp_path / "clk.s2p").read_text().count("\n") > 300
 
 
+def test_differential_route_is_the_odd_mode_of_the_pair():
+    from fempcb.netline import pair_sparams
+    w, gap, h, er, cu = 0.15e-3, 0.15e-3, 0.11e-3, 4.1, 35e-6
+    lay = Layout("pair")
+    lay.stackup = [StackLayer("F.Cu", "copper", cu), StackLayer("d1", "dielectric", h, er, 0.02),
+                   StackLayer("B.Cu", "copper", cu)]
+    lay.outline = [rect(0, 0, 80, 20)]
+    lay.polygons.append(Polygon("B.Cu", "GND", rect(0, 0, 80, 20)))
+    yp, yn = 10 * MM, 10 * MM - w - gap
+    lay.tracks.append(Track("F.Cu", "D_P", 10 * MM, yp, 70 * MM, yp, w))
+    lay.tracks.append(Track("F.Cu", "D_N", 10 * MM, yn, 68 * MM, yn, w))            # 2 mm shorter
+    for ref, x in (("A", 10), ("B", 70)):
+        c = Component(ref, "", "", x * MM, 10 * MM, 0.0, "top", ((x - 1) * MM, 9 * MM, (x + 1) * MM, 11 * MM))
+        for num, net, px, y in (("1", "D_P", x, yp), ("2", "D_N", x if ref == "A" else 68, yn)):
+            p = Pad(net, ("F.Cu",), px * MM, y, "rect", 0.2 * MM, 0.1 * MM, 0.0, 0.0, ref, num)
+            c.pads.append(p)
+            lay.pads.append(p)
+        lay.components[ref] = c
+    freqs = np.linspace(1e8, 8e9, 80)
+    tl = presets.microstrip(w, h, er, cu, 0.02, n=2, s=gap).solve(refine=0.5)
+    pr = tl.pair()
+    r = pair_sparams(lay, "D_P", "D_N", "A.1", "B.1", freqs, z_ref=2 * pr["z_odd"])
+    assert r.partner == "D_N" and all(q.kind == "pair" for q in r.sections)
+    assert r.sections[0].z0 == pytest.approx(pr["z_odd"], rel=0.02)
+    # against the four-port solution of the coupled line: Sdd21 = S31 - S41 on a symmetric pair
+    s4 = tl.sparams(freqs, 60e-3, z_ref=float(pr["z_odd"]))
+    sdd21 = s4[:, 2, 0] - s4[:, 3, 0]
+    assert np.max(np.abs(np.abs(r.s[:, 1, 0]) - np.abs(sdd21))) < 0.02
+    assert r.return_loss_db().min() > 25                              # matched to its own odd mode
+    assert r.skew == pytest.approx(2e-3 * np.sqrt(pr["eps_odd"]) / 299792458.0, rel=0.05)
+    assert r.length - r.length_n == pytest.approx(2e-3, rel=1e-6)
+    res = run_project({"board": "x", "channels": [{"net": "D_P", "partner": "D_N", "from": "A.1", "to": "B.1",
+                                                    "f_max_hz": 4e9, "max_skew_ps": 5.0}]}, layout=lay)
+    assert {c.name: c.status for c in res.checks}["skew inside the pair"] == "fail"
+
+
 def test_via_stub_notch_sits_at_the_quarter_wave_frequency():
     from fempcb.netline import net_sparams
     lay = Layout("stub")
