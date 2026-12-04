@@ -128,6 +128,8 @@ class ThermalAnalysis:
             x0, y0, x1, y1 = layout.bbox
             pitch = max(0.2e-3, np.ceil(np.sqrt((x1 - x0) * (y1 - y0) / 40_000) / 0.05e-3) * 0.05e-3)
         self.pitch = float(pitch)
+        from .pdn import _check_pitch
+        _check_pitch(layout, self.pitch)
         self.h_top, self.h_bot = float(h_top), float(h_bot)
         self.t_amb = float(t_amb)
         self.emissivity = float(emissivity)

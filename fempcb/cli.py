@@ -273,6 +273,10 @@ def _cmd_run(a):
     if a.open and html_path:
         import webbrowser
         webbrowser.open("file://" + os.path.abspath(html_path))
+    if not res.checks:
+        print("fempcb: error: the project asks for no check (no rails, thermal, impedance ... section): "
+              "nothing was verified", file=sys.stderr)
+        return 2
     return 0 if res.passed else 1
 
 
@@ -305,6 +309,8 @@ def _cmd_heat(a):
         x0, y0, x1, y1 = lay.bbox
         h = forced_convection_h(a.airflow, x1 - x0)
         print(f"forced convection at {a.airflow:g} m/s: h = {h:.1f} W/m2/K")
+    if not h and not a.emissivity and not a.edge:
+        raise ValueError("no convection, no radiation and no cooled edge: the board has no way to lose heat")
     th = ThermalAnalysis(lay, pitch=a.pitch * MM if a.pitch else None, h_top=h, h_bot=h, t_amb=a.tamb,
                          emissivity=a.emissivity)
     for ref, w in _pairs(a.power, "--power"):
@@ -344,10 +350,20 @@ def _cmd_zscan(a):
     return 0
 
 
+def _no_match(lay, pats):
+    """Say so when a net pattern of the command line names nothing on the board."""
+    from .match import fnmatchcase
+    for p in ([pats] if isinstance(pats, str) else pats or []):
+        if not any(fnmatchcase(n, p) for n in lay.nets):
+            print(f"warning: no net of the board matches {p!r}", file=sys.stderr)
+
+
 def _cmd_xtalk(a):
     from .layout import read_layout
     from .xtalk import CrosstalkScan
-    r = CrosstalkScan(read_layout(a.board), nets=a.nets, rise_time=a.rise * 1e-12, max_gap=a.max_gap * 1e-3).run()
+    lay = read_layout(a.board)
+    _no_match(lay, a.nets)
+    r = CrosstalkScan(lay, nets=a.nets, rise_time=a.rise * 1e-12, max_gap=a.max_gap * 1e-3).run()
     print(r.summary(a.limit))
     return 0
 
@@ -364,7 +380,9 @@ def _cmd_match(a):
 def _cmd_retvia(a):
     from .layout import read_layout
     from .returnvia import return_vias
-    r = return_vias(read_layout(a.board), a.nets)
+    lay = read_layout(a.board)
+    _no_match(lay, a.nets)
+    r = return_vias(lay, a.nets)
     print(r.summary(a.limit))
     return 1 if any(v.kind == "stitch" and (v.distance is None or v.distance > a.max * 1e-3) for v in r.vias) else 0
 
@@ -465,6 +483,9 @@ def _cmd_compare(a):
         old = json.load(fh)
     with open(a.new) as fh:
         new = json.load(fh)
+    for name, d in ((a.old, old), (a.new, new)):
+        if not isinstance(d, dict) or "checks" not in d:
+            raise ValueError(f"{name} is not a result file (write one with: fempcb run project --json out.json)")
     text, worse = compare_results(old, new, a.threshold / 100.0)
     print(text)
     return 1 if worse else 0
@@ -491,7 +512,30 @@ _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "
                 "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare, "netsp": _cmd_netsp}
 
 
+_MAY_BE_NEGATIVE = {"tamb", "ambient", "others", "x", "y", "threshold"}
+_NOT_ZERO = {"pitch", "rise", "bitrate", "fmin", "fmax", "er", "w", "h", "b", "f", "z0", "zdiff", "gap", "points"}
+
+
 def main(argv=None):
+    """Run the program; every error ends in one line and exit code 2."""
+    try:
+        return _main(argv)
+    except (KeyError, ValueError, OSError) as exc:
+        msg = f"{exc.args[0]!r} is missing" if isinstance(exc, KeyError) and exc.args and \
+            " " not in str(exc.args[0]) else (exc.args[0] if isinstance(exc, KeyError) and exc.args else exc)
+        print(f"fempcb: error: {msg}", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("fempcb: stopped", file=sys.stderr)
+    except Exception as exc:                                 # a bug or an input nobody thought of
+        if os.environ.get("FEMPCB_DEBUG"):
+            raise
+        print(f"fempcb: error: {type(exc).__name__}: {exc}\n"
+              "  (this input was not expected; set FEMPCB_DEBUG=1 for the traceback and please report it)",
+              file=sys.stderr)
+    return 2
+
+
+def _main(argv=None):
     ap = argparse.ArgumentParser(prog="fempcb", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=_version())
@@ -509,6 +553,17 @@ def main(argv=None):
     bd.add_argument("--plot", help="PNG file for the voltage and temperature maps")
     _layout_parsers(sub)
     a = ap.parse_args(argv)
+    for key, v in vars(a).items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        if v != v or v in (float("inf"), float("-inf")):
+            ap.error(f"--{key.replace('_', '-')} must be a number")
+        if v < 0 and key not in _MAY_BE_NEGATIVE:
+            ap.error(f"--{key.replace('_', '-')} must not be negative")
+        if v == 0 and key in _NOT_ZERO:
+            ap.error(f"--{key.replace('_', '-')} must be above zero")
+    if a.cmd == "gui" and not 1 <= getattr(a, "port", 1) <= 65535:
+        ap.error("--port must be between 1 and 65535")
     if a.cmd in _LAYOUT_CMDS:
         try:
             return _LAYOUT_CMDS[a.cmd](a)

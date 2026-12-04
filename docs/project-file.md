@@ -24,7 +24,23 @@ temperatures degrees Celsius, everything else SI.
 }
 ```
 
-Only `board` is required. A section that is left out is not run.
+Only `board` is required. A section that is left out is not run. The file is
+checked before anything runs: a key that is not known (with the nearest one
+that is), a value that cannot be meant (a negative current or power, a limit
+of zero, a board with no way to lose heat) and a project that asks for no
+check at all end the run with exit code 2, so a typing error cannot turn
+into a pass. Keys that start with `_`, and `comment` or `note`, are free for
+remarks.
+
+Places in the report are in millimetres in the frame of the analysis, x to
+the right and y up. KiCad counts y downwards, so a place printed as
+(60.5, -45.2) is at (60.5, 45.2) in the KiCad editor.
+
+Less common keys: `copper_temp_c` (project or rail, copper temperature for
+the resistance, default 20), `plating_um` (rail, barrel plating of vias,
+default 25), `thermal.transient_steps` (time steps of the warm-up curve),
+`limits.impedance_tolerance_percent` (tolerance of impedance targets that
+give none of their own).
 
 ## `stackup`
 
@@ -291,7 +307,10 @@ or the spacing of the planes is then the limit, not the capacitance.
 | `--json x.json` | every number, including the |Z| curve and the busiest vias |
 | `--junit x.xml` | one test case per check, for CI dashboards |
 
-Exit code: 0 all checks pass, 1 a check failed, 2 the input was wrong.
+Exit code: 0 all checks pass, 1 a check failed, 2 the input was wrong. The
+single commands `match`, `retvia` and `clearance` follow the same rule when
+they are given a limit; a run on a board file instead of a project writes
+its starter project as `<board>.fempcb.json` beside the board.
 
 ### In CI
 

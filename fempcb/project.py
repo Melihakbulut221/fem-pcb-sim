@@ -372,6 +372,8 @@ def run_project(proj, layout=None, progress=None):
     if isinstance(proj, (str, os.PathLike)):
         proj = load_project(proj)
     say = progress or (lambda msg: None)
+    from .validate import validate_project
+    validate_project(proj)
     base = proj.get("_dir", ".")
     board_file = proj["board"] if os.path.isabs(proj["board"]) else os.path.join(base, proj["board"])
     t0 = time.time()

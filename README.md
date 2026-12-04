@@ -60,7 +60,7 @@ fempcb demo .
 fempcb run demo.fempcb.json --open
 ```
 
-The demo is a 60 × 40 mm four-layer board with seven faults planted in it. The
+The demo is a 60 × 40 mm four-layer board with faults planted in it. The
 report finds them:
 
 ```text
@@ -147,7 +147,9 @@ placeholders. Put in the real ones, then
 fempcb run my_board.fempcb.json --junit result.xml
 ```
 
-The exit code is 0 when every check passes and 1 otherwise, so the same line
+The exit code is 0 when every check passes, 1 when one fails and 2 when the
+input was wrong (a misspelt key, an impossible value, a file that cannot be
+read: one line says which), so the same line
 works as a CI gate on the board file. `fempcb run my_board.kicad_pcb --open`
 does both steps at once on the guessed values, to see what a report of the
 board looks like before any number is filled in. The project format is described in
@@ -259,7 +261,7 @@ position.
 
 ## Validation
 
-`pytest` runs 107 tests. Those with a closed-form reference:
+`pytest` runs 110 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -317,13 +319,13 @@ repository yet.
   matched victim and one aggressor at a time: no broadside coupling between
   layers, no reflections, no summing of several aggressors.
 - Plane impedance uses the layer pair with the largest capacitance of the net
-  and one loop inductance for every capacitor (0.8 nH unless set). A routed
+  and one loop inductance for every capacitor (from its mounting, unless set). A routed
   rail with no pour is outside the model and is flagged.
 - Conductors are rectangles; the etch angle is not modelled.
 
 ## Status
 
-Version 0.5. Written and tested on macOS and in CI on Linux, Windows and
+Version 0.10. Written and tested on macOS and in CI on Linux, Windows and
 macOS. What has *not* been verified yet: real Altium Designer files (see
 above), the KiCad plugin inside a running KiCad, any comparison with
 measurement. The numbers are first-pass engineering estimates of the kind a

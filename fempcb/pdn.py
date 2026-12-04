@@ -20,6 +20,16 @@ from .mesh import tensor_mesh
 RHO_CU_20 = 1.0 / 5.8e7
 
 
+def _check_pitch(layout, pitch, most=4_000_000):
+    """Refuse a raster nobody can solve instead of running out of memory."""
+    x0, y0, x1, y1 = layout.bbox
+    cells = (x1 - x0) * (y1 - y0) / pitch ** 2 if pitch > 0 else float("inf")
+    if not cells <= most:
+        least = np.sqrt((x1 - x0) * (y1 - y0) / most)
+        raise ValueError(f"a pitch of {pitch * 1e3:g} mm is too fine for this board "
+                         f"(use at least {np.ceil(least * 1e5) / 100:g} mm)")
+
+
 def auto_pitch(layout, max_cells=160_000, finest=0.1e-3):
     """Grid pitch that keeps one layer under ``max_cells`` cells."""
     x0, y0, x1, y1 = layout.bbox
@@ -143,6 +153,7 @@ class DCAnalysis:
         self.layout = layout
         self.net = net
         self.pitch = pitch or auto_pitch(layout)
+        _check_pitch(layout, self.pitch)
         self.plating = plating
         self.sigma = 1.0 / (RHO_CU_20 * (1.0 + alpha * (temperature - 20.0)))
         self.alpha = alpha

@@ -24,6 +24,8 @@ def reference_layers(layout, layer):
     """Copper layers next to ``layer`` (above, below) that a track on it
     would see as reference planes if they are poured."""
     cu = layout.copper_layers
+    if layer not in cu:
+        raise ValueError(f"layer {layer!r} is not a copper layer of the board ({', '.join(cu)})")
     k = cu.index(layer)
     return (cu[k - 1] if k > 0 else None, cu[k + 1] if k + 1 < len(cu) else None)
 

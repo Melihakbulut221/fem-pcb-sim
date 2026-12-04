@@ -140,6 +140,9 @@ if('__START__')openPath('__START__');
 </script></body></html>"""
 
 
+_MAX_BODY = 256 * 1024 * 1024
+
+
 class _State:
     def __init__(self):
         self.lock = threading.Lock()
@@ -228,7 +231,13 @@ def _handler(state, start):
 
         def _local(self):
             host = (self.headers.get("Host") or "").split(":")[0]
-            return host in ("127.0.0.1", "localhost", "[::1]")
+            if host not in ("127.0.0.1", "localhost", "[::1]"):
+                return False
+            origin = self.headers.get("Origin")              # a page of another site must not drive this
+            if origin and origin != "null":
+                oh = urllib.parse.urlparse(origin).hostname or ""
+                return oh in ("127.0.0.1", "localhost", "::1")
+            return origin != "null"
 
         def do_GET(self):
             if not self._local():
@@ -236,7 +245,7 @@ def _handler(state, start):
             url = urllib.parse.urlparse(self.path)
             if url.path == "/":
                 page = _PAGE.replace("__VERSION__", __version__).replace(
-                    "__START__", (start or "").replace("\\", "\\\\").replace("'", "\\'"))
+                    "__START__", json.dumps(start or "")[1:-1].replace("'", "\\'").replace("</", "<\\/"))
                 return self._send(page, "text/html; charset=utf-8")
             if url.path == "/api/layers.png":
                 board = urllib.parse.parse_qs(url.query).get("board", [""])[0]
@@ -257,7 +266,15 @@ def _handler(state, start):
             if not self._local():
                 return self._send("{}", code=403)
             url = urllib.parse.urlparse(self.path)
-            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                size = -1
+            if not 0 <= size <= _MAX_BODY:
+                self.close_connection = True
+                return self._send(json.dumps({"error": "the file is larger than 256 MB or its length is missing"}),
+                                  code=413)
+            body = self.rfile.read(size)
             try:
                 if url.path == "/api/open":
                     out = _open(state, json.loads(body)["path"])
@@ -273,11 +290,14 @@ def _handler(state, start):
                     out = {"rail": guess_rail(state.layouts[req["board"]], req["net"])}
                 elif url.path == "/api/run":
                     req = json.loads(body)
+                    board, project = req["board"], req["project"]
+                    if not isinstance(project, dict):
+                        raise ValueError("the project must be an object")
                     with state.lock:
                         if state.status.get("state") == "running":
                             raise RuntimeError("a run is already in progress")
                         state.status = {"state": "running", "message": "starting"}
-                    threading.Thread(target=_run, args=(state, req["board"], req["project"]), daemon=True).start()
+                    threading.Thread(target=_run, args=(state, board, project), daemon=True).start()
                     out = {"ok": True}
                 else:
                     return self._send("{}", code=404)
@@ -290,7 +310,9 @@ def _handler(state, start):
 
 def make_server(start=None, port=0):
     state = _State()
-    return ThreadingHTTPServer(("127.0.0.1", port), _handler(state, start))
+    srv = ThreadingHTTPServer(("127.0.0.1", port), _handler(state, start))
+    srv.state = state
+    return srv
 
 
 def serve(start=None, port=0, open_browser=True):
@@ -307,4 +329,6 @@ def serve(start=None, port=0, open_browser=True):
         pass
     finally:
         srv.server_close()
+        import shutil
+        shutil.rmtree(srv.state.tmp, ignore_errors=True)       # uploaded boards
     return 0

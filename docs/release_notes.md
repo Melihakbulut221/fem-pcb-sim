@@ -12,13 +12,22 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.10.1-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.1-py3-none-any.whl matplotlib` |
+| `fempcb-0.10.2-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.2-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
 
-**New in 0.10.1**
+**New in 0.10.2**
+
+Found by trying the program the way a first user would:
+
+- A project is checked before it runs. A misspelt key is named with the nearest known one, a value that cannot be meant (negative current or power, a limit of zero, a board with no way to lose heat) is refused, and a project that asks for no check is an error instead of a pass. `--set` on an unknown key is refused the same way
+- Every error of the command line ends in one line and exit code 2; a traceback no longer looks like "a check failed". Negative or zero options, a raster pitch too fine to solve, a layer that is not on the board each say what is wrong
+- Browser interface: requests from pages of other sites are refused, a bad run request no longer blocks later runs, uploads are limited to 256 MB and removed on exit
+- `xtalk` and `retvia` warn when a net pattern matches nothing
+
+**In 0.10.1**
 
 Readers checked against what other layout tools write (by review with hand-made files; still no sample from those tools):
 

@@ -2,7 +2,9 @@
 import importlib.util
 import json
 import os
+import re
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -1470,3 +1472,66 @@ def test_odb_user_symbols_text_after_nets_and_pins_without_features(tmp_path):
     assert {p.name: p.net for p in lay.pads if p.ref} == {"R1.1": "GND", "R1.2": "VCC"}   # found by their place
     user = next(p for p in lay.pads if not p.ref)
     assert (round(user.w * 1e3, 3), round(user.h * 1e3, 3)) == (1.0, 0.6)                 # size of the drawn symbol
+
+
+# ---- inputs nobody means: one clear line, never a pass on nothing
+def test_project_with_a_misspelt_key_or_an_impossible_value_is_refused():
+    from fempcb.validate import validate_project
+    with open(os.path.join(HERE, "..", "examples", "demo", "demo.fempcb.json")) as fh:
+        good = json.load(fh)
+    validate_project(good)
+    for change, text in ((lambda p: p.update(railz=p.pop("rails")), "did you mean 'rails'"),
+                         (lambda p: p["limits"].update(drop_precent=3), "did you mean 'drop_percent'"),
+                         (lambda p: p["thermal"]["components"][0].update(power_w=-5), "thermal.components[0].power_w"),
+                         (lambda p: p["rails"][0]["sinks"][1].update(current=-2), "rails[0].sinks[1].current"),
+                         (lambda p: p["limits"].update(drop_percent=0), "above zero"),
+                         (lambda p: p["thermal"].update(h_top=0, h_bot=0, emissivity=0), "no way to lose heat"),
+                         (lambda p: p["rails"][0]["sources"][0].pop("voltage"), "\"voltage\" is missing"),
+                         (lambda p: p.update(rails={}), "rails must be a list")):
+        bad = json.loads(json.dumps(good))
+        change(bad)
+        with pytest.raises(ValueError, match=re.escape(text)):
+            validate_project(bad)
+    with pytest.raises(ValueError):
+        validate_project([])
+
+
+def test_command_line_never_ends_in_a_traceback(capsys, tmp_path):
+    from fempcb.cli import main
+    demo = os.path.join(HERE, "..", "examples", "demo", "demo_board.hyp")
+    empty = tmp_path / "only_board.fempcb.json"
+    empty.write_text(json.dumps({"board": demo}))
+    (tmp_path / "list.json").write_text("[]")
+    for argv in (["run", str(empty), "--no-report"],                      # asks for no check: not a pass
+                 ["run", str(tmp_path / "list.json"), "--no-report"],
+                 ["heat", demo, "--power", "U1=1", "--hconv", "0", "--emissivity", "0"],
+                 ["dcdrop", demo, "--net", "+3V3", "--source", "U1.2=3.3", "--sink", "U2=1", "--pitch", "0.001"],
+                 ["synth", demo, "--layer", "Nope.Cu", "--z0", "50"],
+                 ["compare", str(empty), str(empty)],
+                 ["board", str(tmp_path / "missing.json")]):
+        assert main(argv) == 2, argv
+        err = capsys.readouterr().err
+        assert "fempcb: error: " in err and "Traceback" not in err, argv
+    for argv in (["xtalk", demo, "--rise", "-5"], ["gui", "--port", "99999"]):
+        with pytest.raises(SystemExit) as e:
+            main(argv)
+        assert e.value.code == 2
+
+
+def test_gui_refuses_other_origins_and_survives_a_bad_run_request():
+    from fempcb.gui import make_server
+    srv = make_server()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        req = urllib.request.Request(base + "/api/open", data=b'{"path": "__demo__"}',
+                                     headers={"Origin": "http://evil.example"})
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        assert e.value.code == 403
+        for _ in range(2):                                   # the second answer is the same: nothing is stuck
+            out = json.loads(urllib.request.urlopen(urllib.request.Request(base + "/api/run", data=b"{}")).read())
+            assert "board" in out["error"] and "progress" not in out["error"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
