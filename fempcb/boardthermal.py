@@ -286,6 +286,13 @@ class ThermalAnalysis:
             w, inside = self._footprint_weights(mesh, grid, comp.bbox)
             off = top if comp.side == "top" else bot
             area = (comp.bbox[2] - comp.bbox[0]) * (comp.bbox[3] - comp.bbox[1])
+            nx0, ny0 = mesh.nodes[:, 0].min(), mesh.nodes[:, 1].min()
+            nx1, ny1 = mesh.nodes[:, 0].max(), mesh.nodes[:, 1].max()
+            on = (max(0.0, min(comp.bbox[2], nx1) - max(comp.bbox[0], nx0))
+                  * max(0.0, min(comp.bbox[3], ny1) - max(comp.bbox[1], ny0)))
+            if area > 0 and on < 0.5 * area and power > 0:
+                warnings.append(f"{ref}: {'all' if on == 0 else 'most'} of its outline lies off the board, its "
+                                f"{power:g} W goes into the board edge nearest to it")
             if tjb is not None:                      # the case convects instead of the board under it
                 (h_top if comp.side == "top" else h_bot)[inside] = 0.0
             parts.append((ref, power, tjb, tjc, limit, w, off, area, comp.side))

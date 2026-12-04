@@ -278,7 +278,7 @@ def fig_eye(eye, title=""):
     ax.set_xlabel("time (bit periods)")
     ax.set_ylabel("received / launched swing")
     ax.set_title(f"{title}  {eye.bitrate / 1e9:g} Gbit/s: height {100 * eye.height:.0f} %, "
-                 f"width {eye.width:.2f} UI", fontsize=10)
+                 f"width {eye.width:.3g} UI", fontsize=10)
     ax.grid(True, alpha=0.25)
     return _png(fig)
 

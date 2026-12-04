@@ -1809,3 +1809,15 @@ def test_html_report_states_its_inputs(tmp_path):
     assert "board_temp_c" in page and "Ambient" in page and "limits met" in page
     n_pass = sum(c.status == "pass" for c in res.checks)
     assert f"<b>{n_pass}</b><span>limits met" in page
+
+
+def test_part_off_the_board_is_named():
+    from fempcb.boardthermal import ThermalAnalysis
+    lay = _poured(40e-3, 40e-3, parts=[("U1", (15e-3, 15e-3, 25e-3, 25e-3)), ("U9", (60e-3, 10e-3, 70e-3, 20e-3))])
+    th = ThermalAnalysis(lay, pitch=2e-3, h_top=10.0, h_bot=10.0, emissivity=0.0)
+    th.set_power("U1", 0.5)
+    th.set_power("U9", 0.5)
+    r = th.solve()
+    assert any("U9" in w and "off the board" in w for w in r.warnings)
+    assert not any("U1" in w for w in r.warnings)
+    assert abs(r.power_convected - 1.0) < 1e-6             # the heat is not lost

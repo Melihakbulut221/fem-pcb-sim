@@ -12,11 +12,16 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.10.8-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.8-py3-none-any.whl matplotlib` |
+| `fempcb-0.10.9-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.9-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
+
+**New in 0.10.9**
+
+- A part whose outline lies mostly or wholly off the board is named in a warning (its heat used to go into the nearest board edge without a word)
+- The eye figure gives the width with the same figures as the check
 
 **New in 0.10.8**
 
