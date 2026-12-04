@@ -1,6 +1,8 @@
 fempcb checks a routed board straight from its layout file: DC drop and via
-currents of each rail, board temperature, the impedance of every track, the
-impedance of power planes, each against a limit, in one HTML report.
+currents of each rail with the ground return, board temperature, the impedance
+of every track, crosstalk between neighbours, the loss of routed nets and
+pairs, the impedance of power planes, each against a limit, in one HTML
+report that marks the failures on the board.
 
 **Downloads**
 
@@ -10,7 +12,7 @@ impedance of power planes, each against a limit, in one HTML report.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.5.0-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.5.0-py3-none-any.whl matplotlib` |
+| `fempcb-0.5.1-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.5.1-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
@@ -18,6 +20,7 @@ start.
 
 **New in 0.5**
 
+- A power plane that misses its target impedance gets a suggestion: which capacitors beside the part would meet it (0.5.1)
 - ODB++ jobs are read (`.zip`, `.tgz` or the job folder), checked against the KiCad files of 24 boards exported by KiCad 10
 - The report shows where the failed checks are: numbered marks on the board, the same numbers in the table; the JSON result carries the position of each check
 - `fempcb run board.kicad_pcb` works without a project file: it writes the starter project beside the board and runs it

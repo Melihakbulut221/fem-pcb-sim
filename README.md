@@ -11,7 +11,7 @@ comes in and where it goes, and get one report that answers:
 | Will the impedance survive manufacturing? | response to etch, dielectric, permittivity and copper tolerances | 3-sigma range and yield |
 | What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as coaxial sections with their open stubs, cascaded | insertion loss, return loss, delay, via stub resonance, Touchstone `.s2p`; differential pairs as their odd mode, with the skew inside the pair |
 | Which tracks disturb each other? | parallel runs of different nets found on every layer, each solved as a coupled line on the stackup | near-end and far-end noise per victim for a given rise time |
-| Is the power plane quiet? | 2-D Helmholtz cavity of the plane pair with the decoupling capacitors | impedance against frequency, anti-resonances, check against a target |
+| Is the power plane quiet? | 2-D Helmholtz cavity of the plane pair with the decoupling capacitors | impedance against frequency, anti-resonances, check against a target, and the capacitors that would meet it |
 
 Every number is checked against a limit and the run ends in **PASS / FAIL**, as a
 self-contained HTML page, JSON, and JUnit XML for CI.
@@ -94,7 +94,7 @@ fempcb demo board: FAIL (23 of 32 checks pass)
   crosstalk
     [FAIL] CLK from RST: 2.856 % (limit 2 %) - near end, 11.2 mm side by side at 0.20 mm on F.Cu
   plane impedance +3V3
-    [FAIL] |Z| at U2 up to 200 MHz: 367.6 mohm (limit 165 mohm) - worst at 196 MHz
+    [FAIL] |Z| at U2 up to 200 MHz: 367.6 mohm (limit 165 mohm) - worst at 196 MHz; 1 x 22 nF, 1 x 10 nF, 1 x 4.7 nF beside U2 would bring it to 164 mohm
 ```
 
 The report marks every failed check that has a place on the board:
@@ -242,7 +242,7 @@ position.
 
 ## Validation
 
-`pytest` runs 90 tests. Those with a closed-form reference:
+`pytest` runs 91 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|

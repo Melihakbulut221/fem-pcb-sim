@@ -166,6 +166,14 @@ with `"ripple_percent": 5` derives it from the rail voltage as
 `V · ripple / I`. Capacitor values come from the component values in the board
 file (`100n`, `4u7`, `0.1uF`); `decaps` overrides or completes them.
 
+When the target is missed, the check names capacitors that would meet it:
+values from the E3 series between 1 nF and 100 µF are added one at a time
+beside the port, each time the one that lowers the worst point of the band
+most, each with `default_esl_nh` of loop inductance and a typical series
+resistance for its value. The curve with them is drawn dashed in the report.
+If twelve are not enough, the check says so: the inductance of the mounting
+or the spacing of the planes is then the limit, not the capacitance.
+
 ## Outputs
 
 | Flag | File |

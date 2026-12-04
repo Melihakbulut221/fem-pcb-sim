@@ -131,7 +131,11 @@ class ProjectResult:
                 "decaps": [{"ref": c.name, "c_f": c.c, "esr_ohm": c.esr, "esl_h": c.esl} for c in r.decaps],
                 "frequency_hz": [float(f) for f in r.freqs],
                 "z_ohm": {k: [float(abs(v)) for v in z] for k, z in r.z.items()},
-                "anti_resonances": {k: [{"f_hz": f, "z_ohm": z} for f, z in r.resonances(k)] for k in r.z}}
+                "anti_resonances": {k: [{"f_hz": f, "z_ohm": z} for f, z in r.resonances(k)] for k in r.z},
+                "suggested_capacitors": {k: {"add": [{"c_f": c, "count": n} for c, n in sg.added],
+                                             "z_after_ohm": sg.z_after, "meets_target": sg.met,
+                                             "loop_inductance_h": sg.esl}
+                                         for k, sg in r.suggested.items()}}
         d["channels"] = [{"net": r.net, "partner": r.partner, "z_ref_ohm": r.z_ref,
                           "skew_ps": r.skew * 1e12 if r.partner else None,
                           "from": r.start, "to": r.end, "length_mm": r.length / MM,
@@ -594,7 +598,7 @@ def run_project(proj, layout=None, progress=None):
 
     # ---- plane impedance
     if proj.get("pdn"):
-        from .planepair import plane_pair, port_at
+        from .planepair import plane_pair, port_at, suggest_decaps
         t0 = time.time()
         for spec in proj["pdn"]:
             say(f"plane impedance of {spec['net']}")
@@ -622,6 +626,12 @@ def run_project(proj, layout=None, progress=None):
                 where = _pads_centre(layout, port, spec["net"])
                 if where:
                     _place(res.checks, *where)
+                if target and res.checks[-1].status == "fail":
+                    sg = suggest_decaps(r, port, target * 1e-3, f_lo, f_hi,
+                                        esl=spec.get("default_esl_nh", 0.8) * 1e-9)
+                    if sg.added:
+                        res.checks[-1].detail += "; " + sg.text()
+                        r.suggested[port] = sg
             res.warnings += [f"{spec['net']}: {w}" for w in r.warnings]
         res.timings["plane impedance"] = time.time() - t0
     return res

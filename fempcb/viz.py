@@ -199,12 +199,17 @@ def fig_zscan(result, layout, target=None):
     return _png(fig)
 
 
-def fig_pdn(result, target=None, f_max=None):
-    """|Z| of the power plane seen from each port."""
+def fig_pdn(result, target=None, f_max=None, suggested=None):
+    """|Z| of the power plane seen from each port; ``suggested`` maps a port
+    to a :class:`fempcb.planepair.DecapSuggestion` drawn dashed."""
     plt = _plt()
     fig, ax = plt.subplots(figsize=(8.2, 4.4))
     for name, z in result.z.items():
-        ax.loglog(result.freqs, np.abs(z), lw=1.6, label=f"at {name}")
+        line, = ax.loglog(result.freqs, np.abs(z), lw=1.6, label=f"at {name}")
+        sg = (suggested or {}).get(name)
+        if sg is not None and sg.z is not None:
+            ax.loglog(result.freqs, np.abs(sg.z), lw=1.3, ls="--", color=line.get_color(),
+                      label=f"at {name} with {sg.count} more capacitors")
     w = 2 * np.pi * result.freqs
     ax.loglog(result.freqs, 1 / (w * result.c_plane), color="0.6", lw=0.9, ls=":", label="bare plane capacitance")
     if target:

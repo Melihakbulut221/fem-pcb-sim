@@ -95,7 +95,8 @@ def figures(result):
         out["transient"] = viz.fig_transient(result.transient)
     for net, (r, spec) in result.pdn.items():
         tgt = spec.get("target_mohm")
-        out[f"pdn_{net}"] = viz.fig_pdn(r, tgt * 1e-3 if tgt else None, spec.get("f_max_hz"))
+        out[f"pdn_{net}"] = viz.fig_pdn(r, tgt * 1e-3 if tgt else None, spec.get("f_max_hz"),
+                                        r.suggested)
     for net, t in result.tolerance.items():
         out[f"tol_{net}"] = viz.fig_tolerance(t)
     for k, (r, spec) in enumerate(result.channels):

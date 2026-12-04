@@ -540,6 +540,26 @@ def test_plane_cavity_capacitance_and_resonance():
     assert abs(peak - f10) < 0.01 * f10
 
 
+def test_suggested_capacitors_meet_the_target():
+    from fempcb.planepair import suggest_decaps, typical_esr
+    cav = PlaneCavity.rectangle(0.06, 0.04, 0.2e-3, 4.3, tand=0.02, h=2e-3)
+    cav.add_port("U", 0.03, 0.02)
+    cav.add_decap(0.031, 0.02, 10e-6, 0.01, 1.0e-9)
+    freqs = np.logspace(5, 8.5, 160)
+    r = cav.solve(freqs)
+    target = 0.25 * r.peak("U", f_max=2e8, f_min=1e5)[0]
+    sg = suggest_decaps(r, "U", target, 1e5, 2e8)
+    assert sg.met and 1 <= sg.count <= 12 and sg.z_after <= target < sg.z_before
+    # the same capacitors really in the cavity at the port give the same curve
+    for c, n in sg.added:
+        for _ in range(n):
+            cav.add_decap(0.03, 0.02, c, typical_esr(c), sg.esl)
+    again = cav.solve(freqs)
+    assert np.max(np.abs(np.abs(again.z["U"]) - np.abs(sg.z)) / np.abs(sg.z)) < 0.02
+    hopeless = suggest_decaps(r, "U", 1e-5, 1e5, 2e8, max_caps=4)
+    assert not hopeless.met and hopeless.count <= 4 and "not met" in hopeless.text()
+
+
 def test_decap_lowers_plane_impedance(demo):
     assert parse_capacitance("4u7") == pytest.approx(4.7e-6)
     assert parse_capacitance("100n") == pytest.approx(100e-9)

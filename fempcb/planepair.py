@@ -75,6 +75,7 @@ class PlaneZResult:
     layers: tuple = ()
     decaps: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    suggested: dict = field(default_factory=dict)      # port -> DecapSuggestion, when a target is missed
 
     def peak(self, port=None, f_max=None, f_min=None):
         """(|Z| max, frequency) of a port inside a band."""
@@ -106,6 +107,80 @@ class PlaneZResult:
                 out.append(f"    anti-resonance {fr / 1e6:9.3f} MHz  {zr * 1e3:9.1f} mohm")
         out += [f"  warning: {w}" for w in self.warnings]
         return "\n".join(out)
+
+
+#: capacitor values tried when a plane misses its target
+SUGGEST_VALUES = (1e-9, 2.2e-9, 4.7e-9, 10e-9, 22e-9, 47e-9, 100e-9, 220e-9, 470e-9, 1e-6, 2.2e-6, 4.7e-6, 10e-6,
+                  22e-6, 47e-6, 100e-6)
+
+
+def typical_esr(c):
+    """Rough series resistance of a ceramic capacitor of value ``c``."""
+    return float(np.clip(0.03 * (c / 100e-9) ** -0.3, 0.005, 0.5))
+
+
+@dataclass
+class DecapSuggestion:
+    port: str
+    added: list                  # [(farads, count), ...] largest value first
+    z_before: float              # worst |Z| in the band, ohm
+    z_after: float
+    f_after: float               # where the worst point is afterwards
+    met: bool
+    esl: float
+    z: np.ndarray = field(repr=False, default=None)      # complex impedance with the capacitors added
+
+    @property
+    def count(self):
+        return sum(n for _, n in self.added)
+
+    def text(self):
+        def val(c):
+            for unit, m in (("uF", 1e-6), ("nF", 1e-9), ("pF", 1e-12)):
+                if c >= m * 0.999:
+                    return f"{c / m:g} {unit}"
+        parts = ", ".join(f"{n} x {val(c)}" for c, n in self.added)
+        if self.met:
+            return (f"{parts} beside {self.port} would bring it to {self.z_after * 1e3:.0f} mohm "
+                    f"(each with {self.esl * 1e9:g} nH of loop)")
+        return (f"not met with {self.count} more capacitors of {self.esl * 1e9:g} nH loop each "
+                f"(best {self.z_after * 1e3:.0f} mohm at {self.f_after / 1e6:.3g} MHz with {parts}): "
+                "the mounting inductance or the plane spacing has to come down")
+
+
+def suggest_decaps(result, port, target, f_min=None, f_max=None, esl=0.8e-9, max_caps=12, values=SUGGEST_VALUES):
+    """Capacitors to add beside ``port`` so that its impedance stays under
+    ``target`` (ohm) between ``f_min`` and ``f_max``.
+
+    Greedy: at every step the value that lowers the worst point of the band
+    most is added, anti-resonances with what is already there included.  The
+    capacitors are taken to sit at the port, each with a loop inductance
+    ``esl`` and a typical series resistance for its value.
+    """
+    f = result.freqs
+    band = np.ones(len(f), bool)
+    if f_min:
+        band &= f >= f_min
+    if f_max:
+        band &= f <= f_max
+    w = 2 * np.pi * f
+    y = 1.0 / result.z[port]
+    cand = {c: 1.0 / (typical_esr(c) + 1j * w * esl + 1.0 / (1j * w * c)) for c in values}
+    before = float(np.abs(1 / y)[band].max())
+    added = {}
+    worst = before
+    while worst > target and sum(added.values()) < max_caps:
+        best = min(cand, key=lambda c: np.abs(1 / (y + cand[c]))[band].max())
+        new = float(np.abs(1 / (y + cand[best]))[band].max())
+        if new >= worst * 0.999:                         # nothing helps any more
+            break
+        y = y + cand[best]
+        added[best] = added.get(best, 0) + 1
+        worst = new
+    mag = np.abs(1 / y)
+    k = int(np.argmax(np.where(band, mag, 0)))
+    return DecapSuggestion(port, sorted(added.items(), reverse=True), before, float(mag[k]), float(f[k]),
+                           bool(worst <= target), esl, 1 / y)
 
 
 class PlaneCavity:
