@@ -313,7 +313,7 @@ def run_project(proj, layout=None, progress=None):
         lim = _limits(proj)
         for c in tp.get("components") or []:
             th.set_power(c["ref"], c["power_w"], c.get("theta_jb"), c.get("theta_jc"),
-                         c.get("limit_c", lim["junction_temp_c"]))
+                         c.get("limit_c", lim["junction_temp_c"]), c.get("theta_sa"))
         for e in tp.get("edge_sinks") or []:
             th.add_edge_sink(e["side"], e["temperature_c"], e.get("r_per_length", 0.0))
         for m in tp.get("mounts") or []:

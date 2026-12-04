@@ -74,7 +74,9 @@ a neck, their current densities add.
   convection value for that air speed.
 - A component with `theta_jb` (K/W) gets its own junction node; with
   `theta_jc` as well, its case also loses heat to the air. Without either,
-  its power goes straight into the board under its outline.
+  its power goes straight into the board under its outline. `theta_sa` puts
+  a heat sink on the case: its resistance to the air in K/W, interface
+  included, in place of the bare case surface (needs `theta_jb`).
 - `edge_sinks` clamp a board edge (`left`, `right`, `top`, `bottom`) to a
   chassis temperature through a contact resistance in K·m/W, as a wedge lock
   does. `mounts` are screws: a position, a temperature and a resistance in K/W.

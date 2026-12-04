@@ -134,6 +134,7 @@ class ThermalAnalysis:
         self.k_d, self.k_cu = float(k_dielectric), float(k_copper)
         self.plating = plating
         self.parts = {}
+        self.heatsinks = {}                 # ref -> case-to-air resistance of its heat sink, K/W
         self.edges = []
         self.mounts = []
         self.joule = []
@@ -141,12 +142,22 @@ class ThermalAnalysis:
         self._lu = None
 
     # ---------------------------------------------------------------- setup
-    def set_power(self, ref, power, theta_jb=None, theta_jc=None, limit=None):
+    def set_power(self, ref, power, theta_jb=None, theta_jc=None, limit=None, theta_sa=None):
         """Dissipation of a component.  With ``theta_jb`` (and optionally
         ``theta_jc``) in K/W the junction is a separate node; otherwise the
-        heat goes straight into the board under the footprint."""
+        heat goes straight into the board under the footprint.  ``theta_sa``
+        is a heat sink on the case: its resistance to the air in K/W,
+        interface included, in place of the bare case surface."""
         if ref not in self.layout.components:
             raise KeyError(f"no component {ref!r}")
+        if theta_sa is not None:
+            if theta_jb is None:
+                raise ValueError(f"{ref}: a heat sink (theta_sa) needs theta_jb, and theta_jc if the case "
+                                 "resistance matters")
+            theta_jc = theta_jc or 0.0
+            self.heatsinks[ref] = float(theta_sa)
+        else:
+            self.heatsinks.pop(ref, None)
         self.parts[ref] = (float(power), theta_jb, theta_jc, limit)
         return self
 
@@ -340,7 +351,7 @@ class ThermalAnalysis:
             rhs[jn] += power
             if tjc is not None:
                 h_face = self.h_top if side == "top" else self.h_bot
-                theta_ca = 1.0 / max(h_face * area, 1e-12)
+                theta_ca = self.heatsinks.get(ref) or 1.0 / max(h_face * area, 1e-12)
                 g_amb = 1.0 / (tjc + theta_ca)
                 diag[jn] += g_amb
                 rhs[jn] += g_amb * self.t_amb
@@ -366,7 +377,7 @@ class ThermalAnalysis:
         film[bot:bot + m] += conv_bot + h0 * area_node
         d = diag + film + sink_g
         r0 = rhs + film * self.t_amb + sink_g * sink_t
-        key = (repr(self.parts), repr(self.edges), repr(self.mounts), self.h_top, self.h_bot,
+        key = (repr(self.parts), repr(self.heatsinks), repr(self.edges), repr(self.mounts), self.h_top, self.h_bot,
                self.emissivity, self.t_amb)
         if _transient is not None or self._lu is None or self._lu[0] != key:
             A = (K + sp.coo_matrix((np.concatenate([np.atleast_1d(v) for v in vals]) if vals else [],
@@ -442,7 +453,7 @@ class ThermalAnalysis:
                 tj = float(temp[jn])
                 if tjc is not None:
                     h_face = self.h_top if side == "top" else self.h_bot
-                    theta_ca = 1.0 / max(h_face * area, 1e-12)
+                    theta_ca = self.heatsinks.get(ref) or 1.0 / max(h_face * area, 1e-12)
                     t_case = tj - (tj - self.t_amb) * tjc / (tjc + theta_ca)
                 else:
                     t_case = tj

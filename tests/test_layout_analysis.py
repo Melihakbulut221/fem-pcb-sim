@@ -322,6 +322,22 @@ def test_edge_sink_takes_the_heat_and_junction_node():
     assert c.ok == (c.junction <= 60.0)
 
 
+def test_heat_sink_splits_the_heat_by_the_two_resistances():
+    lay = strip_board(40.0, 4.0)
+    bare = ThermalAnalysis(lay, pitch=0.5e-3, emissivity=0.0, t_amb=30.0)
+    bare.set_power("A", 2.0, theta_jb=10.0, theta_jc=2.0)
+    hs = ThermalAnalysis(lay, pitch=0.5e-3, emissivity=0.0, t_amb=30.0)
+    hs.set_power("A", 2.0, theta_jb=10.0, theta_jc=2.0, theta_sa=8.0)
+    cb, ch = bare.solve().components[0], hs.solve().components[0]
+    assert ch.junction < cb.junction - 20.0
+    up = (ch.junction - 30.0) / (2.0 + 8.0)                    # watts through the sink
+    down = (ch.junction - ch.board) / 10.0                     # watts into the board
+    assert up + down == pytest.approx(2.0, rel=1e-6)
+    assert ch.case == pytest.approx(30.0 + up * 8.0, rel=1e-6)
+    with pytest.raises(ValueError):
+        hs.set_power("B", 1.0, theta_sa=5.0)
+
+
 def test_transient_reaches_the_steady_state():
     lay = strip_board(40.0, 4.0)
     th = ThermalAnalysis(lay, pitch=0.5e-3, emissivity=0.8)
