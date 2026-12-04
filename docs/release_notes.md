@@ -12,11 +12,16 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.11.3-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.3-py3-none-any.whl matplotlib` |
+| `fempcb-0.11.4-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.4-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
+
+**New in 0.11.4**
+
+- The KiCad plugin did not load at all: a quoting mistake in its help text was a syntax error. Found by running it under the Python of KiCad 10 with a board loaded; it now registers and starts fempcb on the open board, and a test parses it for Python 3.9
+- First comparison with measurement (`validation/`, README): two Megtron 7 microstrips from public multiline-TRL data to 60 GHz. Effective permittivity 2 to 5 % low from drawing values; loss with smooth copper 14 to 31 % low
 
 **New in 0.11.3**
 

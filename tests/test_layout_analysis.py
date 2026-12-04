@@ -1880,3 +1880,12 @@ def test_warm_up_curve_is_second_order_in_time():
     assert abs(tr.time_to(0.632, final=steady) / tau - 1.0) < 0.01
     assert abs(tr.time_to(0.9, final=steady) / tau - 2.303) < 0.025
     assert abs(tr.t_max - steady) < 0.01
+
+
+def test_kicad_plugin_compiles_for_kicads_python():
+    """KiCad 7-10 ship Python 3.9: the launcher must parse there (it once did not parse at all)."""
+    import ast
+    base = os.path.join(os.path.dirname(__file__), "..", "kicad_plugin", "plugins")
+    for name in ("__init__.py", "fempcb_action.py"):
+        with open(os.path.join(base, name)) as fh:
+            ast.parse(fh.read(), feature_version=(3, 9))

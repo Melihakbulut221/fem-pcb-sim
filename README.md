@@ -262,7 +262,7 @@ position.
 
 ## Validation
 
-`pytest` runs 130 tests. Those with a closed-form reference:
+`pytest` runs 131 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -294,8 +294,26 @@ position.
 | Chassis screw as the only way out | T at the contact = T chassis + P · R, one of four layers poured | 0.5 K |
 | Board as one block (`props`) | thickness-weighted sum in the plane, series through it | exact |
 
-There is no comparison with measurement or with a commercial solver in this
-repository yet.
+**Against measurement.** `validation/megtron7_microstrip.py` compares the
+cross-section solver with two measured microstrips on Megtron 7 (94 µm and
+209 µm wide on 48 µm of laminate; public raw multiline-TRL data of Hatab et
+al., 5 to 60 GHz). The prediction uses nominal drawing dimensions, datasheet
+Dk 3.03 and Df 0.00244 and 58 MS/m copper; nothing is fitted.
+
+| | 94 µm line | 209 µm line |
+|---|---|---|
+| effective permittivity | 1.9 to 2.3 % low | 2.8 to 4.7 % low |
+| loss, smooth copper | 14 to 22 % low | 22 to 31 % low |
+| loss, Hammerstad with an assumed Rq of 0.4 µm | −5 to +32 % | −16 to +19 % |
+
+So the phase is good to a few percent from drawing values, and the loss of
+smooth copper is a lower bound: the missing fifth to third is what copper
+roughness and the real laminate add, neither of which the drawing gives. The
+Hammerstad correction closes the gap at 10 to 20 GHz and overshoots above
+40 GHz.
+
+There is no comparison with a commercial solver in this repository, and no
+measured board for the DC drop or thermal checks yet.
 
 ## Limits
 
@@ -349,8 +367,9 @@ repository yet.
 
 Version 0.11. Written and tested on macOS and in CI on Linux, Windows and
 macOS. What has *not* been verified yet: real Altium Designer files (see
-above), the KiCad plugin inside a running KiCad, any comparison with
-measurement. The numbers are first-pass engineering estimates of the kind a
+above), the button of the KiCad plugin clicked in KiCad's window (the plugin
+itself is run under the Python of KiCad 10 with a loaded board), measured
+boards for DC drop and temperature. The numbers are first-pass engineering estimates of the kind a
 pre-layout calculator or a DC-drop screen gives, not sign-off.
 
 How this compares with other tools, and where the ideas came from:

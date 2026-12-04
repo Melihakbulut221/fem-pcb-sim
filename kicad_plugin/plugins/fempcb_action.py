@@ -20,7 +20,7 @@ HELP = ("fempcb was not found.\n\n"
         "https://github.com/Melihakbulut221/fem-pcb-sim/releases\n"
         "and either put it on your PATH, copy it next to this plugin\n"
         "({here}), or point the FEMPCB_EXE environment variable at it.\n\n"
-        "With Python:  pip install "fempcb[plot] @ git+https://github.com/Melihakbulut221/fem-pcb-sim"")
+        'With Python:  pip install "fempcb[plot] @ git+https://github.com/Melihakbulut221/fem-pcb-sim"')
 
 
 def find_program():
