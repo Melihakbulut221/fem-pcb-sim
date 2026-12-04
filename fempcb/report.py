@@ -493,6 +493,14 @@ def compare_results(old, new, threshold=0.02):
     a = {(c["group"], c["name"]): c for c in old["checks"]}
     b = {(c["group"], c["name"]): c for c in new["checks"]}
     lines, worse, better = [], 0, 0
+    notes = []
+    ia, ib = old.get("inputs"), new.get("inputs")
+    if isinstance(ia, dict) and isinstance(ib, dict):
+        fa = {**{k: v for k, v in ia.items() if k != "limits"}, **{f"limit {k}": v for k, v in (ia.get("limits") or {}).items()}}
+        fb = {**{k: v for k, v in ib.items() if k != "limits"}, **{f"limit {k}": v for k, v in (ib.get("limits") or {}).items()}}
+        for k in list(fa) + [q for q in fb if q not in fa]:
+            if fa.get(k) != fb.get(k):
+                notes.append(f"  input    {k}: {fa.get(k, 'not set')} -> {fb.get(k, 'not set')}")
 
     def stem(key):          # "drop at U3" and "drop at U2" are one check whose worst place moved
         return (key[0], key[1].rsplit(" at ", 1)[0]) if key[0].startswith("rail ") and " at " in key[1] else None
@@ -539,4 +547,6 @@ def compare_results(old, new, threshold=0.02):
                 lines.append(f"  moved    {label}: {va:.4g} -> {val} ({100 * (vb - va) / abs(va):+.1f} %)")
     head = (f"{old.get('name', 'old')} -> {new.get('name', 'new')}: {worse} regressions, {better} fixed, "
             f"{len(lines)} differences in {len(b)} checks")
-    return "\n".join([head] + lines), worse
+    if notes:
+        notes = ["the two runs were not given the same inputs, so not every difference is the board's:"] + notes
+    return "\n".join([head] + notes + lines), worse

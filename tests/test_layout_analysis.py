@@ -1847,3 +1847,21 @@ def test_report_gives_the_board_as_a_block():
     assert 5 < blk["k_inplane"] < 80 and 0.3 <= blk["k_through"] < 5
     assert "The board as one block" in html_report(res, figs={})
     json.dumps(res.to_dict())
+
+
+def test_compare_says_when_the_inputs_changed(tmp_path):
+    from fempcb.project import load_project, run_project
+    from fempcb.report import compare_results
+    path = os.path.join(os.path.dirname(__file__), "..", "examples", "demo", "demo.fempcb.json")
+    proj = load_project(path)
+    for k in ("impedance", "channels", "crosstalk", "timing", "pdn", "return_vias", "clearance"):
+        proj.pop(k, None)
+    proj["thermal"].pop("transient_s", None)
+    a = run_project(dict(proj)).to_dict()
+    hot = json.loads(json.dumps({k: v for k, v in proj.items()}))
+    hot["thermal"]["ambient_c"] = a["inputs"]["ambient_c"] + 15
+    b = run_project(hot).to_dict()
+    text, _ = compare_results(a, b)
+    assert "not given the same inputs" in text and re.search(r"input    ambient_c: 40(\.0)? -> 55(\.0)?", text)
+    same, _ = compare_results(a, a)
+    assert "input" not in same

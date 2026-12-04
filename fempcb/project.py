@@ -123,11 +123,26 @@ class ProjectResult:
         out += [f"  warning: {w}" for w in self.warnings]
         return "\n".join(out)
 
+    def _inputs(self):
+        """What the run was told, in short: `compare` uses it to say that two runs differ in more than the board."""
+        proj = self.project or {}
+        tp = proj.get("thermal") if isinstance(proj.get("thermal"), dict) else {}
+        out = {"board_file": os.path.basename(str(self.board_file)), "limits": _limits(proj)}
+        for r in proj.get("rails") or []:
+            out[f"load current of {r.get('net')} (A)"] = round(sum(s.get("current", 0) for s in r.get("sinks") or []), 6)
+        if tp:
+            out["ambient_c"] = tp.get("ambient_c", 25.0)
+            out["dissipation_w"] = round(sum(c.get("power_w", 0) for c in tp.get("components") or []), 6)
+            for k in ("h_top", "h_bot", "airflow_m_s", "emissivity"):
+                if k in tp:
+                    out[k] = tp[k]
+        return out
+
     def to_dict(self):
         lay = self.layout
         from . import __version__
         d = {"name": self.name, "board": self.board_file, "passed": self.passed, "fempcb_version": __version__,
-             "date": time.strftime("%Y-%m-%d %H:%M"),
+             "date": time.strftime("%Y-%m-%d %H:%M"), "inputs": self._inputs(),
              "checks": [c.as_dict() for c in self.checks], "warnings": list(self.warnings),
              "timings_s": {k: round(v, 3) for k, v in self.timings.items()},
              "layout": {"copper_layers": lay.copper_layers, "thickness_mm": lay.thickness / MM,

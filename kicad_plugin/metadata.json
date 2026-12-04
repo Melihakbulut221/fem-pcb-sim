@@ -8,5 +8,5 @@
   "author": {"name": "Hasan Melih Akbulut", "contact": {"web": "https://github.com/Melihakbulut221/fem-pcb-sim"}},
   "license": "MIT",
   "resources": {"homepage": "https://github.com/Melihakbulut221/fem-pcb-sim"},
-  "versions": [{"version": "0.11.1", "status": "testing", "kicad_version": "7.0", "runtime": "swig"}]
+  "versions": [{"version": "0.11.2", "status": "testing", "kicad_version": "7.0", "runtime": "swig"}]
 }

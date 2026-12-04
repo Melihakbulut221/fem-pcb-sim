@@ -262,7 +262,7 @@ position.
 
 ## Validation
 
-`pytest` runs 128 tests. Those with a closed-form reference:
+`pytest` runs 129 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -335,8 +335,9 @@ repository yet.
 - Two parts with `theta_jc` whose outlines overlap each cool over their full
   outline, so the shared area convects twice.
 - A cooled edge is exact to within one raster pitch of its length.
-- `fempcb compare` compares results only: it does not notice that the inputs
-  (ambient, currents) changed between the two runs, or that they are different boards.
+- `fempcb compare` names inputs that changed between the two runs (board file,
+  limits, load currents, ambient, dissipation) but still lists every difference;
+  it cannot tell which of them the board caused.
 - The impedance map colours a pair by the impedance of each track alone; the
   differential value is in the table.
 
