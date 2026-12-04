@@ -12,6 +12,8 @@ comes in and where it goes, and get one report that answers:
 | What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as coaxial sections with their open stubs, cascaded | insertion loss, return loss, delay, via stub resonance, Touchstone `.s2p`; differential pairs as their odd mode, with the skew inside the pair; the eye diagram at a bit rate |
 | Do the nets of a bus arrive together? | delay of each net over its tracks, each segment at the speed of its own layer, plus the via barrels | spread of the group against a limit, and the track each fast net needs |
 | Which tracks disturb each other? | parallel runs of different nets found on every layer, each solved as a coupled line on the stackup | near-end and far-end noise per victim for a given rise time |
+| Does the return current follow the signal through its vias? | the reference plane of the tracks on both sides of every layer change | distance to the nearest via that joins the two planes; layer changes onto a plane of another net |
+| Are high-voltage nets far enough from the rest? | smallest copper-to-copper distance between nets with a voltage between them, on every layer | spacing against IPC-2221B table 6-1, with the place of each shortfall |
 | Is the power plane quiet? | 2-D Helmholtz cavity of the plane pair with the decoupling capacitors | impedance against frequency, anti-resonances, check against a target, and the capacitors that would meet it |
 
 Every number is checked against a limit and the run ends in **PASS / FAIL**, as a
@@ -162,6 +164,8 @@ board looks like before any number is filled in. The project format is described
 | `fempcb synth board --layer In2.Cu --zdiff 100 --gap 0.15 --tolerance` | width for a target impedance on this stackup, with the manufacturing spread |
 | `fempcb netsp board --net CLK --from U2.6 --to U7.3 --out clk.s2p` | S-parameters of the route of a net between two pads; `--partner USB_N` for a differential pair (Sdd, skew) |
 | `fempcb xtalk board --nets 'USB_*' --rise 200` | crosstalk from tracks that run beside the named nets |
+| `fempcb retvia board --nets 'DDR_*' --max 3` | signal vias whose return current has no via nearby |
+| `fempcb clearance board --net VBUS=400 --others 0` | spacing of high-voltage nets against IPC-2221B |
 | `fempcb match board --nets 'DDR_DQ*' --max-skew 10` | delay of each net of a group and the spread between them |
 | `fempcb pdnz board --net +3V3 --port U1` | plane impedance with the capacitors on the net |
 | `fempcb compare old.json new.json` | what changed between two runs (two board revisions); exit code 1 if a check got worse |
@@ -254,7 +258,7 @@ position.
 
 ## Validation
 
-`pytest` runs 96 tests. Those with a closed-form reference:
+`pytest` runs 98 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -303,6 +307,8 @@ repository yet.
   assumed anti-pad, with the unused barrel as an open stub; pad capacitance
   and coupling to neighbouring nets are left out. Reference planes are found from the copper
   under the track; a pair is recognised by `_P/_N`, `+/-` or `DP/DM` names.
+- Clearance is spacing on a layer only: no creepage across slots, no distance
+  through the dielectric, and the IPC-2221B columns B1, B2 and B4 only.
 - The eye diagram is that of the route alone: linear, matched at both ends,
   PRBS7, no package, crosstalk, jitter or equalisation.
 - Crosstalk is the first-order sum over parallel runs on one layer, for a

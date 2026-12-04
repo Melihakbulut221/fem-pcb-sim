@@ -109,6 +109,11 @@ def _layout_parsers(sub):
     p.add_argument("board")
     p.add_argument("--nets", action="append", required=True, help="net name pattern, e.g. 'DDR_D*' (repeatable)")
     p.add_argument("--max-skew", type=float, help="allowed spread, ps")
+    p = sub.add_parser("retvia", help="return path where signal nets change layer")
+    p.add_argument("board")
+    p.add_argument("--nets", action="append", help="net name pattern (repeatable; default every routed net)")
+    p.add_argument("--max", type=float, default=3.0, help="largest distance to the return via, mm")
+    p.add_argument("--limit", type=int, default=20, help="rows to print")
     p = sub.add_parser("clearance", help="spacing between nets at different voltages against IPC-2221B")
     p.add_argument("board")
     p.add_argument("--net", action="append", required=True, metavar="NAME=VOLTS",
@@ -316,6 +321,14 @@ def _cmd_match(a):
     return 1 if g.max_skew is not None and g.spread > g.max_skew else 0
 
 
+def _cmd_retvia(a):
+    from .layout import read_layout
+    from .returnvia import return_vias
+    r = return_vias(read_layout(a.board), a.nets)
+    print(r.summary(a.limit))
+    return 1 if any(v.kind == "stitch" and (v.distance is None or v.distance > a.max * 1e-3) for v in r.vias) else 0
+
+
 def _cmd_clearance(a):
     from .clearance import check_clearance
     from .layout import read_layout
@@ -434,7 +447,7 @@ def _cmd_gui(a):
 
 
 _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
-                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk, "match": _cmd_match, "clearance": _cmd_clearance,
+                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk, "match": _cmd_match, "clearance": _cmd_clearance, "retvia": _cmd_retvia,
                 "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare, "netsp": _cmd_netsp}
 
 

@@ -1156,3 +1156,38 @@ def test_clearance_between_nets_against_ipc2221():
     assert st["GND to HV (400 V)"].status == "pass"
     assert res.to_dict()["clearance"][0]["required_mm"] == pytest.approx(0.8)
     assert "IPC-2221B" in html_report(res)
+
+
+def test_return_vias_at_layer_changes():
+    from fempcb.returnvia import return_vias
+    cu = 35e-6
+    lay = Layout("rv")
+    lay.stackup = [StackLayer("F.Cu", "copper", cu), StackLayer("d1", "dielectric", 0.1e-3),
+                   StackLayer("In1.Cu", "copper", cu), StackLayer("d2", "dielectric", 1.0e-3),
+                   StackLayer("In2.Cu", "copper", cu), StackLayer("d3", "dielectric", 0.1e-3),
+                   StackLayer("B.Cu", "copper", cu)]
+    lay.outline = [rect(0, 0, 60, 30)]
+    lay.polygons.append(Polygon("In1.Cu", "GND", rect(0, 0, 60, 30)))
+    lay.polygons.append(Polygon("In2.Cu", "GND", rect(0, 0, 30, 30)))          # left half ground
+    lay.polygons.append(Polygon("In2.Cu", "+3V3", rect(30.5, 0, 60, 30)))      # right half supply
+    for net, x in (("A", 10), ("B", 20), ("C", 45)):                           # top to bottom through a via
+        lay.tracks.append(Track("F.Cu", net, x * MM, 5 * MM, x * MM, 15 * MM, 0.2e-3))
+        lay.tracks.append(Track("B.Cu", net, x * MM, 15 * MM, x * MM, 25 * MM, 0.2e-3))
+        lay.vias.append(Via(net, x * MM, 15 * MM, 0.5e-3, 0.25e-3, ("F.Cu", "B.Cu")))
+    lay.tracks.append(Track("F.Cu", "D", 5 * MM, 5 * MM, 5 * MM, 25 * MM, 0.2e-3))   # stays on its layer
+    lay.vias.append(Via("GND", 11 * MM, 15 * MM, 0.5e-3, 0.25e-3, ("F.Cu", "B.Cu")))  # 1 mm from A, 9 mm from B
+    r = return_vias(lay)
+    assert r.checked == 3 and r.same_plane == 0
+    by = {v.net: v for v in r.vias}
+    assert by["A"].kind == "stitch" and by["A"].distance == pytest.approx(1e-3)
+    assert (by["A"].plane_a, by["A"].plane_b, by["A"].net_a) == ("In1.Cu", "In2.Cu", "GND")
+    assert by["B"].distance == pytest.approx(9e-3)
+    assert by["C"].kind == "split" and {by["C"].net_a, by["C"].net_b} == {"GND", "+3V3"}
+    res = run_project({"board": "x", "return_vias": {"nets": ["A", "B", "C"], "max_distance_mm": 3}}, layout=lay)
+    st = {c.name: c for c in res.checks if c.group == "return vias"}
+    assert st["A: nearest GND via at a layer change"].status == "pass"
+    assert st["B: nearest GND via at a layer change"].status == "fail"
+    assert st["layer changes onto a plane of another net"].value == 1
+    assert len(res.to_dict()["return_vias"]) == 3 and "Return path at signal vias" in html_report(res)
+    lay.vias.pop()                                                             # no ground via left at all
+    assert return_vias(lay, ["A"]).vias[0].distance is None

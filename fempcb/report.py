@@ -279,6 +279,29 @@ def html_report(result, figs=None):
             p.append("</table>")
         p.append("</div>")
 
+    if result.return_vias is not None:
+        rv = result.return_vias
+        p.append("<h2>Return path at signal vias</h2><div class=card>")
+        p.append(_checks_table([c for c in result.checks if c.group == "return vias"]))
+        p.append("<p class=mute>Where a signal changes layer and the two layers look at different planes of one "
+                 "net, the return current needs a via of that net beside the signal via. Where the planes belong "
+                 "to different nets only a capacitor can carry it.</p>")
+        rows = sorted((v for v in rv.vias if v.kind == "stitch"),
+                      key=lambda v: -(v.distance if v.distance is not None else 1.0))[:25]
+        rows += [v for v in rv.vias if v.kind == "split"][:15]
+        if rows:
+            p.append("<table><tr><th>net</th><th class=n>at (mm)</th><th>layers</th><th>reference</th>"
+                     "<th class=n>nearest return via (mm)</th></tr>")
+            for v in rows:
+                ref = (f"{_e(v.net_a or v.net_b)}: {_e(v.plane_a)} → {_e(v.plane_b)}" if v.kind == "stitch" else
+                       f"{_e(v.net_a)} ({_e(v.plane_a)}) → {_e(v.net_b)} ({_e(v.plane_b)})")
+                d = ("needs a capacitor" if v.kind == "split" else
+                     "none" if v.distance is None else f"{v.distance * 1e3:.2f}")
+                p.append(f"<tr><td>{_e(v.net)}</td><td class=n>{v.x * 1e3:.1f}, {v.y * 1e3:.1f}</td>"
+                         f"<td>{_e(v.layer_a)} → {_e(v.layer_b)}</td><td>{ref}</td><td class=n>{d}</td></tr>")
+            p.append("</table>")
+        p.append("</div>")
+
     if result.clearance is not None:
         p.append("<h2>Clearance between nets at different voltages</h2><div class=card>")
         p.append(_checks_table([c for c in result.checks if c.group == "clearance"]))

@@ -18,6 +18,7 @@ temperatures degrees Celsius, everything else SI.
   "crosstalk": { ... },
   "timing": [ ... ],
   "clearance": { ... },
+  "return_vias": { ... },
   "pdn": [ ... ]
 }
 ```
@@ -161,6 +162,22 @@ report lists the twenty strongest pairs with their place on the board. A victim 
 aggressors also gets the sum, the bound for all of them switching together. The two
 nets of a differential pair are not aggressors of each other. Runs with no
 reference plane under them are left out and counted in a warning.
+
+## `return_vias`
+
+```json
+{ "nets": ["CLK", "DDR_*", "USB_*"], "max_distance_mm": 3.0 }
+```
+
+Every via where one of the named nets changes layer is looked at. If the
+tracks on both layers see the same plane, nothing is needed. If they see two
+planes of the same net, the return current has to change plane as well: the
+distance from the signal via to the nearest via (or plated hole) of that net
+that joins the two planes is checked against `max_distance_mm`, the worst
+via of each net. If the two planes belong to different nets, a via cannot
+help; those layer changes are counted and listed so that a capacitor can be
+put beside them. Name signal nets here: for a supply net the check has no
+meaning. `fempcb retvia board --nets 'DDR_*'` prints the list.
 
 ## `clearance`
 

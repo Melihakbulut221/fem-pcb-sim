@@ -89,6 +89,7 @@ class ProjectResult:
     crosstalk: object = field(default=None, repr=False)      # CrosstalkResult
     timing: list = field(default_factory=list, repr=False)   # GroupResult
     clearance: object = field(default=None, repr=False)      # ClearanceResult
+    return_vias: object = field(default=None, repr=False)    # ReturnViaResult
     checks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     timings: dict = field(default_factory=dict)
@@ -160,6 +161,12 @@ class ProjectResult:
                                              "k_backward": c.k_next, "near_end_percent": 100 * c.next,
                                              "far_end_percent": 100 * c.fext, "x_mm": c.x / MM, "y_mm": c.y / MM}
                                             for c in self.crosstalk.couplings[:200]]}
+        if self.return_vias is not None:
+            d["return_vias"] = [{"net": v.net, "x_mm": v.x / MM, "y_mm": v.y / MM, "from": v.layer_a,
+                                 "to": v.layer_b, "plane_from": v.plane_a, "plane_to": v.plane_b,
+                                 "plane_net_from": v.net_a, "plane_net_to": v.net_b, "kind": v.kind,
+                                 "distance_mm": None if v.distance is None else v.distance / MM}
+                                for v in self.return_vias.vias[:500]]
         if self.clearance is not None:
             d["clearance"] = [{"net_a": s.net_a, "net_b": s.net_b, "volts": s.volts, "layer": s.layer,
                                "distance_mm": s.distance / MM, "required_mm": s.required / MM,
@@ -657,6 +664,42 @@ def run_project(proj, layout=None, progress=None):
                         _place(res.checks, fast.x, fast.y, fast.layer)
             res.warnings += [f"timing {g.name}: {w}" for w in g.warnings]
         res.timings["timing"] = time.time() - t0
+
+    # ---- return path at signal vias
+    rp = proj.get("return_vias")
+    if rp:
+        from .returnvia import return_vias
+        t0 = time.time()
+        say("looking at the return path of signal vias")
+        rv = return_vias(layout, rp.get("nets"))
+        res.return_vias = rv
+        limit = rp.get("max_distance_mm", 3.0)
+        worst = {}
+        for v in rv.vias:
+            if v.kind == "stitch":
+                d = np.inf if v.distance is None else v.distance
+                if v.net not in worst or d > worst[v.net][0]:
+                    worst[v.net] = (d, v)
+        for net, (d, v) in sorted(worst.items(), key=lambda q: -q[1][0])[:10]:
+            plane = v.net_a or v.net_b
+            if np.isfinite(d):
+                _check(res.checks, "return vias", f"{net}: nearest {plane} via at a layer change", d / MM, limit, "mm",
+                       f"{v.layer_a} to {v.layer_b}, reference goes from {v.plane_a} to {v.plane_b}")
+            else:
+                res.checks.append(Check("return vias", f"{net}: nearest {plane} via at a layer change", None, limit,
+                                        "mm", "fail", f"{v.layer_a} to {v.layer_b}: no via of {plane} joins "
+                                        f"{v.plane_a} and {v.plane_b} anywhere"))
+            _place(res.checks, v.x, v.y, v.layer_a)
+        split = [v for v in rv.vias if v.kind == "split"]
+        if split:
+            v = split[0]
+            res.checks.append(Check("return vias", "layer changes onto a plane of another net", float(len(split)),
+                                    None, "", "info", f"first: {v.net} at ({v.x / MM:.1f}, {v.y / MM:.1f}) mm goes "
+                                    f"from {v.net_a} ({v.plane_a}) to {v.net_b} ({v.plane_b}); the return current "
+                                    "needs a capacitor between the two nearby"))
+        res.checks.append(Check("return vias", "layer changes looked at", float(rv.checked), None, "", "info",
+                                f"{rv.same_plane} keep their reference plane"))
+        res.timings["return_vias"] = time.time() - t0
 
     # ---- clearance between nets at different voltages
     cp = proj.get("clearance")
