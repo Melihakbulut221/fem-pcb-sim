@@ -86,6 +86,8 @@ def figures(result):
         out["thermal"] = viz.fig_thermal(result.thermal, lay)
     if result.zscan is not None and result.zscan.segments:
         out["impedance"] = viz.fig_zscan(result.zscan, lay)
+    if result.transient is not None:
+        out["transient"] = viz.fig_transient(result.transient)
     for net, (r, spec) in result.pdn.items():
         tgt = spec.get("target_mohm")
         out[f"pdn_{net}"] = viz.fig_pdn(r, tgt * 1e-3 if tgt else None, spec.get("f_max_hz"))
@@ -171,6 +173,8 @@ def html_report(result, figs=None):
             p.append("</table>")
         if "thermal" in figs:
             p.append(_img(figs["thermal"], "board temperature"))
+        if "transient" in figs:
+            p.append("<h3>Warm-up after switch-on</h3>" + _img(figs["transient"], "warm-up curves"))
         p.append("</div>")
 
     if result.zscan is not None:

@@ -57,7 +57,8 @@ ground pad as the source at 0 V and the loads' ground pads as sinks.
     { "ref": "Q3", "power_w": 0.6 } ],
   "edge_sinks": [ { "side": "left", "temperature_c": 55.0, "r_per_length": 0.3 } ],
   "mounts": [ { "x_mm": 5.0, "y_mm": 5.0, "temperature_c": 45.0, "resistance": 4.0 } ],
-  "couple_joule": true }
+  "couple_joule": true,
+  "transient_s": 900 }
 ```
 
 - `h_top`, `h_bot`: convection coefficients in W/m²K. About 10 is still air
@@ -72,6 +73,11 @@ ground pad as the source at 0 V and the loads' ground pads as sinks.
   Positions are in the frame of the report's figures.
 - With `couple_joule` (the default) the copper loss of every rail heats the
   board and the copper resistance follows the temperature.
+
+- `transient_s` adds a warm-up run from ambient with everything switched on
+  at t = 0 for that many seconds: the report gets the curves and the time to
+  90 % of the rise (and, when the steady state is over the board limit, the
+  time until the limit is crossed).
 
 Checks: hottest point of the board (`board_temp_c`) and each junction
 (`limit_c`, or `junction_temp_c`).

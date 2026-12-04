@@ -66,6 +66,6 @@ reports of SI screening tools.
 
 ## What it does not replace
 
-Airflow (CFD), full-wave effects (vias, bends, radiation), transient thermal
-behaviour, signal-integrity simulation with drivers and receivers, and any
+Airflow (CFD), full-wave effects (vias, bends, radiation), power cycling
+profiles, signal-integrity simulation with drivers and receivers, and any
 kind of sign-off. See the limits in the README.

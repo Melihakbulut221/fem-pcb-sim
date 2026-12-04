@@ -59,7 +59,7 @@ The demo is a 60 × 40 mm four-layer board with five faults planted in it. The
 report finds them:
 
 ```text
-fempcb demo board: FAIL (11 of 17 checks pass)
+fempcb demo board: FAIL (12 of 18 checks pass)
   rail +3V3
     [PASS] voltage drop at U3: 0.1751 % (limit 3 %) - 5.8 mV of 3.3 V
     [FAIL] current density: 25.69 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.7x the copper cross-section
@@ -67,6 +67,7 @@ fempcb demo board: FAIL (11 of 17 checks pass)
   thermal
     [PASS] hottest point of the board: 86.1 C (limit 100 C) - ambient 40 C
     [PASS] junction of U2: 93.4 C (limit 105 C) - 1.2 W, board under it 84.2 C
+    [INFO] time to 90 % of the warm-up: 197.1 s - board reaches 86.1 C after 900 s (steady 86.1 C)
   impedance
     [PASS] USB_P differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_N
     [FAIL] CLK length over a plane gap: 2.452 mm (limit 0 mm)
@@ -91,8 +92,11 @@ The full page it writes: [docs/demo_report.html](docs/demo_report.html)
 fempcb gui my_board.kicad_pcb
 ```
 
-Drop a board on the page, edit the project it proposes, press *Run checks*.
-The server listens on this machine only.
+Drop a board on the page, edit the project it proposes (or add rails, heat
+sources and impedance targets from the lists), press *Run checks*. The server
+listens on this machine only.
+
+![browser interface](docs/img/gui.jpg)
 
 **From the command line:**
 
@@ -177,7 +181,8 @@ the set voltage, loads draw their current from theirs.
 conductivity of its real copper pattern, coupled through the dielectric and
 through via barrels; convection on both faces (natural, or forced from an air
 speed), radiation with the full fourth-power law, edges clamped to a chassis
-through a contact resistance (wedge locks), mounting screws. Components are
+through a contact resistance (wedge locks), mounting screws, and an optional
+warm-up in time with the heat capacity of copper and laminate. Components are
 heat sources under their footprint or two-resistor models (θJB, θJC). Copper
 loss from the DC solution is a heat source and the copper resistivity follows
 the temperature, iterated to convergence.
@@ -195,7 +200,7 @@ position.
 
 ## Validation
 
-`pytest` runs 62 tests. Those with a closed-form reference:
+`pytest` runs 64 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -207,6 +212,7 @@ position.
 | Board with one heat source | energy balance; mean rise = P / (h A) | 1e-6; 15 % |
 | Radiation | energy balance with the T⁴ law | 0.3 % |
 | Two-resistor component on a clamped board | Tj − Tboard = P · θJB | 2 % |
+| Warm-up after switch-on | ends at the steady solution; monotonic | 0.05 K |
 | Track over a plane, from a layout | the cross-section solver itself | 3 % |
 | Rectangular plane pair | 1/(ωC) at low frequency; first cavity mode c/(2a√εr) | 0.1 %; 1 % |
 | Cooling fin, slab, trace with copper tempco | closed forms | 0.1 % or better |
@@ -222,7 +228,8 @@ repository yet.
   a sharp corner is averaged over 1 mm for the density check.
 - DC drop is per net. Return current in ground is a second run with the
   ground net.
-- Temperature is steady state, with uniform convection coefficients. There is
+- Temperature uses uniform convection coefficients (steady state, plus an
+  optional warm-up from ambient with constant powers). There is
   no airflow solution: for a board in an enclosure the coefficients are yours
   to choose. Components conduct through their footprint only.
 - Impedance is quasi-TEM and per segment: no via stubs, no bends, no

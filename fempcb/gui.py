@@ -52,9 +52,13 @@ background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8p
 <div class=mute>power rail candidates</div><div class=chips id=rails></div>
 <div class=mute>nets</div><div class=chips id=nets></div>
 <div class=mute>parts</div><div class=chips id=parts></div></details>
+<img id=pic hidden style="width:100%;border-radius:7px;margin-top:8px;background:#fff">
 <h3>2 · Project</h3>
 <div class=mute>Rails with their sources and loads, component powers, impedance targets. Starts with guesses
 taken from the board: put in your real voltages, currents and powers.</div>
+<div class=row><select id=addnet disabled><option value="">add a rail…</option></select>
+<select id=addpart disabled><option value="">add a heat source…</option></select>
+<select id=addz disabled><option value="">add an impedance target…</option></select></div>
 <textarea id=proj spellcheck=false placeholder="open a board first"></textarea>
 <div class=row><button class=go id=run disabled>Run checks</button><button id=save disabled>Save project</button>
 <button id=dl disabled>Save report</button></div>
@@ -74,7 +78,27 @@ function chips(el,items){el.innerHTML='';items.forEach(n=>{const s=document.crea
  s.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(n);st('copied '+n)};el.appendChild(s)})}
 function opened(j){board=j.board;$('info').hidden=false;$('info').textContent=j.summary;$('helpers').hidden=false;
  chips($('rails'),j.rails);chips($('nets'),j.nets);chips($('parts'),j.parts);
- $('proj').value=JSON.stringify(j.project,null,2);$('run').disabled=false;$('save').disabled=false;st('board loaded')}
+ $('proj').value=JSON.stringify(j.project,null,2);$('run').disabled=false;$('save').disabled=false;st('board loaded');
+ fill($('addnet'),'add a rail…',j.rails.concat(j.nets.filter(n=>!j.rails.includes(n))));
+ fill($('addpart'),'add a heat source…',j.parts);fill($('addz'),'add an impedance target…',j.routed);
+ $('pic').hidden=false;$('pic').src='/api/layers.png?t='+Date.now()+'&board='+encodeURIComponent(board)}
+function fill(sel,label,items){sel.innerHTML='';[label].concat(items).forEach((n,i)=>{const o=document.createElement('option');
+ o.value=i?n:'';o.textContent=n;sel.appendChild(o)});sel.disabled=false}
+function edit(fn){let pj;try{pj=JSON.parse($('proj').value)}catch(e){return st('project is not valid JSON: '+e.message,1)}
+ fn(pj);$('proj').value=JSON.stringify(pj,null,2)}
+$('addnet').onchange=async e=>{const net=e.target.value;e.target.value='';if(!net)return;
+ try{const r=await api('/api/guess',{method:'POST',body:JSON.stringify({board:board,net:net})});
+  edit(pj=>{pj.rails=(pj.rails||[]).filter(x=>x.net!=net);pj.rails.push(r.rail)});st('rail '+net+' added: check its source, loads and currents')}
+ catch(err){st(err.message,1)}};
+$('addpart').onchange=e=>{const ref=e.target.value;e.target.value='';if(!ref)return;
+ const w=parseFloat(prompt('Power dissipated in '+ref+' (W)','0.5'));if(!(w>0))return;
+ edit(pj=>{pj.thermal=pj.thermal||{ambient_c:25,h_top:10,h_bot:10,emissivity:0.9,components:[]};
+  pj.thermal.components=(pj.thermal.components||[]).filter(x=>x.ref!=ref);pj.thermal.components.push({ref:ref,power_w:w})});st(ref+' added')};
+$('addz').onchange=e=>{const net=e.target.value;e.target.value='';if(!net)return;
+ const z=parseFloat(prompt('Target for '+net+' in ohm (single-ended; for a pair give the differential value and name both nets later)','50'));if(!(z>0))return;
+ const pair=/(_P|_N|\+|-|DP|DM|DN)$/i.test(net);
+ edit(pj=>{pj.impedance=pj.impedance||{targets:[]};pj.impedance.targets=pj.impedance.targets||[];
+  pj.impedance.targets.push(pair?{nets:net,zdiff:z,tolerance_percent:10}:{nets:net,z0:z,tolerance_percent:10})});st('target for '+net+' added')};
 async function openPath(p){st('reading…');try{opened(await api('/api/open',{method:'POST',body:JSON.stringify({path:p})}))}catch(e){st(e.message,1)}}
 async function upload(f){st('reading '+f.name+'…');try{const b=await f.arrayBuffer();
  opened(await api('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:b}))}catch(e){st(e.message,1)}}
@@ -141,6 +165,7 @@ def _open(state, path):
     proj["board"] = os.path.basename(path)
     return {"board": path, "summary": lay.summary() + "".join(f"\nwarning: {w}" for w in lay.warnings),
             "rails": power_net_candidates(lay, 12), "nets": lay.nets[:400],
+            "routed": sorted({t.net for t in lay.tracks if t.net})[:400],
             "parts": sorted(lay.components)[:400], "project": proj}
 
 
@@ -196,6 +221,16 @@ def _handler(state, start):
                 page = _PAGE.replace("__VERSION__", __version__).replace(
                     "__START__", (start or "").replace("\\", "\\\\").replace("'", "\\'"))
                 return self._send(page, "text/html; charset=utf-8")
+            if url.path == "/api/layers.png":
+                board = urllib.parse.parse_qs(url.query).get("board", [""])[0]
+                lay = state.layouts.get(board)
+                if lay is None:
+                    return self._send("{}", code=404)
+                try:
+                    from . import viz
+                    return self._send(viz.fig_layers(lay), "image/png")
+                except Exception:
+                    return self._send("{}", code=404)
             if url.path == "/api/status":
                 with state.lock:
                     return self._send(json.dumps(state.status))
@@ -215,6 +250,10 @@ def _handler(state, start):
                     with open(path, "wb") as fh:
                         fh.write(body)
                     out = _open(state, path)
+                elif url.path == "/api/guess":
+                    from .project import guess_rail
+                    req = json.loads(body)
+                    out = {"rail": guess_rail(state.layouts[req["board"]], req["net"])}
                 elif url.path == "/api/run":
                     req = json.loads(body)
                     with state.lock:

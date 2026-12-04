@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import threading
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -161,6 +162,25 @@ def test_island_is_reported():
     assert any("island" in w for w in an.solve().warnings)
 
 
+def test_unconnected_load_is_reported_not_fatal():
+    lay = strip_board(20.0, 4.0)
+    lay.polygons.append(Polygon("F.Cu", "V", rect(0, 5, 5, 8)))            # stray copper with a part on it
+    c = Component("X", "", "", 2 * MM, 6.5 * MM, 0.0, "top", (1 * MM, 6 * MM, 3 * MM, 7 * MM))
+    p = Pad("V", ("F.Cu",), 2 * MM, 6.5 * MM, "rect", 1 * MM, 1 * MM, 0.0, 0.0, "X", "1")
+    c.pads.append(p)
+    lay.pads.append(p)
+    lay.components["X"] = c
+    an = DCAnalysis(lay, "V", pitch=0.25e-3)
+    an.add_source("A", 1.0).add_sink("B", 1.0).add_sink("X", 0.5)
+    r = an.solve()
+    assert r.open_sinks == ["X"] and "X" not in r.sink_voltage
+    assert abs(sum(r.source_current.values()) - 1.0) < 1e-6
+    res = run_project({"board": "x", "rails": [{"net": "V", "sources": [{"pads": "A", "voltage": 1.0}],
+                                                "sinks": [{"pads": "B", "current": 1.0},
+                                                          {"pads": "X", "current": 0.5}]}]}, layout=lay)
+    assert ("rail V", "connection of X") in {(c.group, c.name) for c in res.failed}
+
+
 def test_sink_on_other_net_is_refused(demo):
     an = DCAnalysis(demo, "+3V3")
     with pytest.raises(KeyError):
@@ -204,6 +224,22 @@ def test_edge_sink_takes_the_heat_and_junction_node():
     assert r.power_to_sinks > 0.1
     assert abs(r.power_to_sinks + r.power_convected - 1.0) < 1e-6
     assert c.ok == (c.junction <= 60.0)
+
+
+def test_transient_reaches_the_steady_state():
+    lay = strip_board(40.0, 4.0)
+    th = ThermalAnalysis(lay, pitch=0.5e-3, emissivity=0.8)
+    th.set_power("A", 0.4, theta_jb=5.0)
+    steady = th.solve()
+    tau = th._caps.sum() / (2 * 16.0 * 50e-3 * 20e-3)          # lumped estimate, h about 10 + 6
+    tr = th.solve_transient(12 * tau, steps=150)
+    h = tr.history
+    assert abs(tr.t_max - steady.t_max) < 0.05
+    assert np.all(np.diff(h["board_max"]) > -1e-9)             # monotonic warm-up
+    assert 0.1 * tau < tr.time_to(0.632) < 1.5 * tau
+    assert tr.time_to(0.9, "A") < tr.time_to(0.99, "A")
+    short = th.solve_transient(0.2 * tau, steps=20)
+    assert short.t_max < steady.t_max - 1.0
 
 
 # ---------------------------------------------------------------- impedance
@@ -284,6 +320,7 @@ def test_demo_project_finds_the_planted_faults(demo_result):
     status = {(c.group, c.name): c.status for c in r.checks}
     assert status[("thermal", "hottest point of the board")] == "pass"
     assert not r.passed and r.iterations >= 2
+    assert r.transient is not None and abs(r.transient.t_max - r.thermal.t_max) < 3.0
     assert set(r.dc) == {"+3V3", "+5V"} and "+3V3" in r.pdn and "USB_P" in r.tolerance
 
 
@@ -360,6 +397,11 @@ def test_gui_serves_and_opens_the_demo():
         req = urllib.request.Request(base + "/api/open", data=json.dumps({"path": "__demo__"}).encode())
         out = json.loads(urllib.request.urlopen(req).read())
         assert "+3V3" in out["rails"] and out["project"]["rails"]
+        req = urllib.request.Request(base + "/api/guess", data=json.dumps({"board": out["board"], "net": "+5V"}).encode())
+        rail = json.loads(urllib.request.urlopen(req).read())["rail"]
+        assert rail["sources"][0]["pads"] == "J1" and rail["sinks"][0]["pads"] == "U1"
+        png = urllib.request.urlopen(base + "/api/layers.png?board=" + urllib.parse.quote(out["board"])).read()
+        assert png[:4] == b"\x89PNG"
         req = urllib.request.Request(base + "/api/open", data=json.dumps({"path": "/no/such.kicad_pcb"}).encode())
         assert "error" in json.loads(urllib.request.urlopen(req).read())
     finally:

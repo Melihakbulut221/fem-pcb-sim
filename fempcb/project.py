@@ -77,6 +77,7 @@ class ProjectResult:
     project: dict = field(repr=False)
     dc: dict = field(default_factory=dict, repr=False)       # net -> DCNetResult
     thermal: object = field(default=None, repr=False)
+    transient: object = field(default=None, repr=False)
     zscan: object = field(default=None, repr=False)
     pdn: dict = field(default_factory=dict, repr=False)      # net -> (PlaneZResult, spec)
     tolerance: dict = field(default_factory=dict, repr=False)  # net -> ToleranceResult
@@ -156,6 +157,9 @@ class ProjectResult:
                 "components": [{"ref": c.ref, "power_w": c.power, "board_c": c.board, "case_c": c.case,
                                 "junction_c": c.junction, "limit_c": c.limit} for c in t.components],
                 "warnings": list(t.warnings)}
+            if self.transient is not None:
+                d["thermal"]["transient"] = dict(self.transient.history,
+                                                 time_to_90_percent_s=self.transient.time_to(0.9))
         if self.zscan is not None:
             def num(v):
                 return None if v is None or not np.isfinite(v) else float(v)
@@ -272,11 +276,15 @@ def run_project(proj, layout=None, progress=None):
         res.dc[rail["net"]] = r
         lim = _limits(proj, rail.get("limits"))
         g = f"rail {rail['net']}"
+        for name in r.open_sinks:
+            res.checks.append(Check(g, f"connection of {name}", None, None, "", "fail",
+                                    "no copper path from the source to this load"))
         name, vmin = r.worst_sink
         drop = r.v_max - vmin
-        _check(res.checks, g, f"voltage drop at {name}", 100 * drop / r.v_max, lim["drop_percent"], "%",
-               f"{drop * 1e3:.1f} mV of {r.v_max:g} V")
-        if lim["drop_mv"] is not None:
+        if name is not None:
+            _check(res.checks, g, f"voltage drop at {name}", 100 * drop / r.v_max, lim["drop_percent"], "%",
+                   f"{drop * 1e3:.1f} mV of {r.v_max:g} V")
+        if name is not None and lim["drop_mv"] is not None:
             _check(res.checks, g, f"voltage drop at {name}", drop * 1e3, lim["drop_mv"], "mV")
         jm, layer, x, y = r.j_max_location()
         st = _check(res.checks, g, "current density", jm * 1e-6, lim["current_density_a_mm2"], "A/mm2",
@@ -304,6 +312,22 @@ def run_project(proj, layout=None, progress=None):
             _check(res.checks, "thermal", f"junction of {c.ref}", c.junction, c.limit, "C",
                    f"{c.power:g} W, board under it {c.board:.1f} C")
         res.warnings += list(rt.warnings)
+        if tp.get("transient_s"):
+            say("solving the warm-up")
+            th.clear_joule()
+            for r in res.dc.values():
+                th.add_joule(r)
+            tr = th.solve_transient(float(tp["transient_s"]), steps=int(tp.get("transient_steps", 100)))
+            res.transient = tr
+            t90 = tr.time_to(0.9)
+            _check(res.checks, "thermal", "time to 90 % of the warm-up", t90, None, "s",
+                   f"board reaches {tr.t_max:.1f} C after {tp['transient_s']:g} s (steady {rt.t_max:.1f} C)")
+            if lim["board_temp_c"] is not None and rt.t_max > lim["board_temp_c"]:
+                h = tr.history
+                over = [t for t, y in zip(h["time"], h["board_max"]) if y > lim["board_temp_c"]]
+                _check(res.checks, "thermal", "time until the board limit is crossed",
+                       over[0] if over else None, None, "s",
+                       "" if over else "not crossed within the simulated time")
 
     # ---- impedance
     zp = proj.get("impedance")
@@ -436,6 +460,26 @@ def _guess_ends(layout, net):
     if not srcs and loads:
         srcs, loads = loads[:1], loads[1:]
     return srcs[:1], [r for r in loads if r not in srcs[:1]][:8]
+
+
+def guess_rail(layout, net):
+    """A rail entry for ``net`` with guessed ends and placeholder values."""
+    if net not in layout.nets:
+        raise KeyError(f"net {net!r} is not in the layout")
+    srcs, loads = _guess_ends(layout, net)
+    if not srcs or not loads:                    # fall back to the parts with the most pads on the net
+        count = {}
+        for p in layout.net_pads(net):
+            if p.ref:
+                count[p.ref] = count.get(p.ref, 0) + 1
+        refs = sorted(count, key=lambda r: (-count[r], r))
+        if len(refs) < 2:
+            raise ValueError(f"net {net!r} touches fewer than two parts")
+        srcs, loads = srcs or refs[:1], [r for r in refs if r not in (srcs or refs[:1])][:8]
+    m = re.search(r"(\d+)V(\d*)", net.upper())
+    volt = float(f"{m.group(1)}.{m.group(2) or 0}") if m else 5.0
+    return {"net": net, "sources": [{"pads": s, "voltage": volt} for s in srcs],
+            "sinks": [{"pads": l, "current": 0.5} for l in loads]}
 
 
 def starter_project(board_path, layout=None):

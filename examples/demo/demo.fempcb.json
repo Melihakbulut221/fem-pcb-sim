@@ -67,7 +67,8 @@
         "power_w": 0.4,
         "theta_jb": 20.0
       }
-    ]
+    ],
+    "transient_s": 900
   },
   "impedance": {
     "targets": [

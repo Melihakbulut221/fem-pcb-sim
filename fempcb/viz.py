@@ -197,3 +197,22 @@ def fig_tolerance(result):
     ax.set_yticks([])
     ax.legend(fontsize=8)
     return _png(fig)
+
+
+def fig_transient(result, limit=None):
+    """Warm-up curves of a transient thermal run."""
+    plt = _plt()
+    h = result.history
+    fig, ax = plt.subplots(figsize=(8.2, 4.0))
+    t = np.array(h["time"])
+    unit, div = ("s", 1.0) if t[-1] <= 600 else ("min", 60.0)
+    ax.plot(t / div, h["board_max"], color="k", lw=1.8, label="hottest point of the board")
+    for ref, y in sorted(h["parts"].items(), key=lambda q: -q[1][-1])[:8]:
+        ax.plot(t / div, y, lw=1.2, label=f"{ref} junction")
+    if limit:
+        ax.axhline(limit, color="tab:red", ls="--", lw=1.0, label="board limit")
+    ax.set_xlabel(f"time after switch-on ({unit})")
+    ax.set_ylabel("temperature (C)")
+    ax.grid(True, alpha=0.25)
+    ax.legend(fontsize=8)
+    return _png(fig)

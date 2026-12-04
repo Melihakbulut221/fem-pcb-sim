@@ -53,6 +53,7 @@ class DCNetResult:
     power: float
     power_vias: float
     warnings: list
+    open_sinks: list = field(default_factory=list)   # loads with no copper path to a source
 
     @property
     def v_max(self):
@@ -60,6 +61,8 @@ class DCNetResult:
 
     @property
     def worst_sink(self):
+        if not self.sink_voltage:
+            return None, self.v_max
         name = min(self.sink_voltage, key=lambda k: self.sink_voltage[k][1])
         return name, self.sink_voltage[name][1]
 
@@ -293,17 +296,15 @@ class DCAnalysis:
             raise ValueError("two sources share a pad")
 
         rhs = np.zeros(n)
-        sink_nodes = {}
+        sink_pads = {}
         for name, (pads, cur) in self.sinks.items():
-            per_pad = cur / len(pads)
-            allnodes = []
+            per = []
             for p in pads:
                 nodes = self._pad_nodes(p, grid, node_id)
                 if len(nodes) == 0:
                     raise ValueError(f"sink {name!r}: pad {p.name} has no copper of net {self.net!r}")
-                rhs[nodes] -= per_pad / len(nodes)
-                allnodes.append(nodes)
-            sink_nodes[name] = np.unique(np.concatenate(allnodes))
+                per.append((p, nodes))
+            sink_pads[name] = per
 
         A = sp.bmat([[K, None], [None, sp.csr_matrix((n_src, n_src))]], format="csr")
         A = A + sp.coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
@@ -313,10 +314,22 @@ class DCAnalysis:
         live = np.zeros(label.max() + 1, dtype=bool)
         live[label[fixed]] = True
         dead = np.flatnonzero(~live[label])
-        for name, nodes in sink_nodes.items():
-            if not live[label[nodes]].all():
-                raise ValueError(f"sink {name!r} is not connected to a source through net "
-                                 f"{self.net!r} at this pitch; try a finer pitch")
+        sink_nodes, open_sinks = {}, []
+        for name, per in sink_pads.items():
+            good = [(p, nodes) for p, nodes in per if live[label[nodes]].all()]
+            if not good:                      # no copper path at all: report it, carry no current
+                open_sinks.append(name)
+                warnings.append(f"load {name} is not connected to a source through the copper of "
+                                f"{self.net!r} (unrouted, or thinner than the grid can follow)")
+                continue
+            if len(good) < len(per):
+                missing = ", ".join(p.name for p, nodes in per if not live[label[nodes]].all())
+                warnings.append(f"load {name}: pad {missing} is not connected to a source; its share of "
+                                "the current goes through the other pads")
+            cur = self.sinks[name][1]
+            for p, nodes in good:
+                rhs[nodes] -= cur / len(good) / len(nodes)
+            sink_nodes[name] = np.unique(np.concatenate([nodes for p, nodes in good]))
         if len(dead):
             islands = len(np.unique(label[dead]))
             warnings.append(f"{islands} copper island(s) of the net are not connected to a source")
@@ -366,5 +379,6 @@ class DCAnalysis:
         return DCNetResult(net=self.net, grid=grid, layers=layers, voltage=res_v,
                            current_density=res_j, power_density=res_p, source_current=src_i,
                            source_voltage=src_v, sink_voltage=sink_v,
-                           sink_current={k: c for k, (_, c) in self.sinks.items()},
-                           vias=vias, power=power + p_vias, power_vias=p_vias, warnings=warnings)
+                           sink_current={k: c for k, (_, c) in self.sinks.items() if k in sink_nodes},
+                           vias=vias, power=power + p_vias, power_vias=p_vias, warnings=warnings,
+                           open_sinks=open_sinks)

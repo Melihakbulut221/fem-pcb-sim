@@ -20,6 +20,9 @@ from .layout.raster import Grid, raster_layer, raster_outline
 from .mesh import tensor_mesh
 
 SIGMA_SB = 5.670374419e-8
+RHO_C_CU = 3.45e6        # volumetric heat capacity, J/m3/K
+RHO_C_FR4 = 2.0e6
+RHO_C_PART = 2.0e6
 
 
 def natural_convection_h(delta_t=30.0, length=0.1):
@@ -63,6 +66,20 @@ class ThermalMapResult:
     t_amb: float
     iterations: int = 1
     warnings: list = field(default_factory=list)
+    history: dict = field(default=None, repr=False)   # transient runs: time, board_max, parts
+
+    def time_to(self, fraction=0.9, ref=None):
+        """Time at which the hottest board point (or a part) has made
+        ``fraction`` of its rise in a transient run; None if not reached."""
+        h = self.history
+        y = np.array(h["parts"][ref] if ref else h["board_max"])
+        t = np.array(h["time"])
+        level = y[0] + fraction * (y[-1] - y[0])
+        k = np.flatnonzero(y >= level)
+        if not len(k) or k[0] == 0:
+            return None
+        i = k[0]
+        return float(t[i - 1] + (level - y[i - 1]) / (y[i] - y[i - 1]) * (t[i] - t[i - 1]))
 
     @property
     def t_max(self):
@@ -198,13 +215,15 @@ class ThermalAnalysis:
             for g in range(ks[0], ks[-1]):
                 barrel[g][i, j] += area
 
-        blocks, couple = [], []
+        blocks, couple, caps = [], [], []
         for k, name in enumerate(copper):
             t_cu = lay.layer(name).thickness
             f = fills[name][ci, cj]
             t_d = 0.5 * (gaps[k - 1] if k > 0 else 0.0) + 0.5 * (gaps[k] if k < len(gaps) else 0.0)
             g = self.k_cu * t_cu * f + self.k_d * (t_cu * (1.0 - f) + t_d)
             blocks.append(fem.stiffness(mesh, g))
+            caps.append(fem.load(mesh, RHO_C_CU * t_cu * f + RHO_C_FR4 * (t_cu * (1.0 - f) + t_d)))   # J/K per node
+        self._caps = np.concatenate(caps)
         for g, gap in enumerate(gaps):
             frac = np.minimum(barrel[g] / a_cell, 0.5)[ci, cj]
             kz = self.k_d * (1.0 - frac) + self.k_cu * frac
@@ -223,7 +242,15 @@ class ThermalAnalysis:
         return w / w.sum(), inside
 
     # ---------------------------------------------------------------- solve
-    def solve(self, max_iter=20, tol=0.01):
+    def solve_transient(self, t_end, dt=None, steps=80, t_start=None):
+        """Warm-up from ``t_start`` (default ambient) with the powers switched
+        on at t = 0, by backward Euler.  Returns the state at ``t_end``; the
+        result's ``history`` holds the time axis, the hottest board
+        temperature and each junction against time."""
+        dt = float(dt or t_end / steps)
+        return self.solve(_transient=(float(t_end), dt, t_start))
+
+    def solve(self, max_iter=20, tol=0.01, _transient=None):
         """Solve the temperature field (iterating when radiation is on)."""
         lay = self.layout
         grid, board, mesh, tri_cell, ids, copper, fills, blocks, couple = self._build()
@@ -341,16 +368,48 @@ class ThermalAnalysis:
         r0 = rhs + film * self.t_amb + sink_g * sink_t
         key = (repr(self.parts), repr(self.edges), repr(self.mounts), self.h_top, self.h_bot,
                self.emissivity, self.t_amb)
-        if self._lu is None or self._lu[0] != key:
+        if _transient is not None or self._lu is None or self._lu[0] != key:
             A = (K + sp.coo_matrix((np.concatenate([np.atleast_1d(v) for v in vals]) if vals else [],
                                     (np.concatenate([np.atleast_1d(v) for v in rows]) if rows else [],
                                      np.concatenate([np.atleast_1d(v) for v in cols]) if cols else [])),
                                    shape=(n, n)).tocsr() + sp.diags(d)).tocsr()
-            self._lu = (key, fem.factor(A))
-        lu = self._lu[1]
-        temp = np.full(n, self.t_amb)
-        h_rad = np.full(2 * m, h0)
+            if _transient is None:
+                self._lu = (key, fem.factor(A))
         area2 = np.concatenate([area_node, area_node])
+        history = None
+        if _transient is not None:
+            t_end, dt, t_start = _transient
+            cap = np.zeros(n)
+            cap[:nl * m] = self._caps
+            for p, jn in zip(parts, part_nodes):
+                if jn is not None:
+                    cap[jn] = RHO_C_PART * p[7] * 1e-3            # a 1 mm slab over the footprint
+            lu_t = fem.factor((A + sp.diags(cap / dt)).tocsr())
+            temp = np.full(n, self.t_amb if t_start is None else float(t_start))
+            n_steps = max(1, int(round(t_end / dt)))
+            history = {"time": [0.0], "board_max": [float(temp[:nl * m].max())],
+                       "parts": {p[0]: [float(temp[jn]) if jn is not None else float(p[5] @ temp[p[6]:p[6] + m])]
+                                 for p, jn in zip(parts, part_nodes)}}
+            h_rad = np.full(2 * m, h0)
+            for step in range(1, n_steps + 1):
+                r = r0 + cap / dt * temp
+                if self.emissivity > 0:
+                    surf = np.concatenate([temp[top:top + m], temp[bot:bot + m]])
+                    h_rad = self.emissivity * SIGMA_SB * ((surf + 273.15)**2 + ta**2) * (surf + 273.15 + ta)
+                    corr = (h0 - h_rad) * area2 * (surf - self.t_amb)
+                    r[top:top + m] += corr[:m]
+                    r[bot:bot + m] += corr[m:]
+                temp = lu_t.solve(r)
+                history["time"].append(step * dt)
+                history["board_max"].append(float(temp[:nl * m].max()))
+                for p, jn in zip(parts, part_nodes):
+                    history["parts"][p[0]].append(float(temp[jn]) if jn is not None
+                                                  else float(p[5] @ temp[p[6]:p[6] + m]))
+            max_iter = 0
+        else:
+            lu = self._lu[1]
+            temp = np.full(n, self.t_amb)
+            h_rad = np.full(2 * m, h0)
         iterations = 0
         for iterations in range(1, max_iter + 1):
             r = r0.copy()
@@ -398,7 +457,7 @@ class ThermalAnalysis:
         return ThermalMapResult(grid=grid, layers=copper, temperature=res_t, components=comps,
                                 power_in=p_in, power_convected=p_conv, power_radiated=p_rad,
                                 power_to_sinks=p_sink, t_amb=self.t_amb, iterations=iterations,
-                                warnings=warnings)
+                                warnings=warnings, history=history)
 
     def layer_scale(self, result, dc_grid, alpha=0.00393, t_ref=20.0):
         """Conductivity multipliers 1 / (1 + alpha (T - t_ref)) on a DC grid."""
