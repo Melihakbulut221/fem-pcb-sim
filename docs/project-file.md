@@ -100,6 +100,19 @@ its tolerances (3-sigma) can be set with
 `"tolerances": {"width_um": 20, "height_percent": 10, "eps_percent": 5, "copper_percent": 15}`.
 `scan_all` scans every routed net and lists them in the report.
 
+## `channels`
+
+```json
+[ { "net": "CLK", "from": "U2.6", "to": "U7.3", "f_max_hz": 3e9,
+    "max_insertion_loss_db": 1.5, "min_return_loss_db": 15.0, "max_delay_ps": 500 } ]
+```
+
+The route of the net between the two pads is followed along its tracks and
+vias and turned into S-parameters (50 ohm reference). Checks, each optional:
+the largest insertion loss and the smallest return loss up to `f_max_hz`, and
+the delay. The route must be made of tracks; a net that is connected through
+a copper pour is refused.
+
 ## `pdn`
 
 ```json

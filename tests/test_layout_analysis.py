@@ -317,6 +317,29 @@ def test_width_for_impedance_and_tolerance(demo):
     assert 0.2e-3 < min_width_for_current(1.0, 35e-6) < 0.5e-3
 
 
+def test_routed_net_sparams(demo, tmp_path):
+    from fempcb.netline import net_sparams, trace_path
+    freqs = np.linspace(1e8, 1e10, 60)
+    r = net_sparams(demo, "CLK", "U2.6", "U3.3", freqs)
+    assert abs(r.length - 69.8e-3) < 0.2e-3 and all(q.kind == "line" for q in r.sections)
+    # one uniform cross-section: the cascade must equal a single line of the total length
+    tl = presets.microstrip(0.2e-3, 0.11e-3, 4.1, 35e-6, 0.018).solve(refine=0.5)
+    ref = tl.sparams(freqs, r.length)
+    assert np.max(np.abs(np.abs(r.s[:, 1, 0]) - np.abs(ref[:, 1, 0]))) < 0.02
+    assert np.allclose(r.s[:, 0, 1], r.s[:, 1, 0])                          # reciprocal
+    assert np.all(np.abs(r.s[:, 0, 0]) ** 2 + np.abs(r.s[:, 1, 0]) ** 2 <= 1 + 1e-9)   # passive
+    assert np.all(np.diff(r.insertion_loss_db()[::10]) > 0)                  # loss grows with frequency
+    assert abs(r.delay - r.length * np.sqrt(tl.eps_eff) / 299792458.0) < 5e-12
+    with pytest.raises(ValueError):
+        trace_path(demo, "+3V3", "U1.2", "U2.1")                             # joined by a pour, not tracks
+    mini = read_layout(os.path.join(HERE, "data", "mini_v7.kicad_pcb"))
+    kinds = [item[0] for item in trace_path(mini, "VCC", "R1.1", "J1.1")]
+    assert kinds == ["track", "track", "via", "track", "track", "track"]
+    assert main(["netsp", os.path.join(DEMO, "demo_board.hyp"), "--net", "CLK", "--from", "U2.6", "--to", "U3.3",
+                 "--out", str(tmp_path / "clk.s2p")]) == 0
+    assert (tmp_path / "clk.s2p").read_text().count("\n") > 300
+
+
 # ---------------------------------------------------------- plane impedance
 def test_plane_cavity_capacitance_and_resonance():
     a, b, d, er = 0.10, 0.08, 0.1e-3, 4.3
@@ -363,6 +386,7 @@ def test_demo_project_finds_the_planted_faults(demo_result):
     assert not r.passed and r.iterations >= 2
     assert r.transient is not None and abs(r.transient.t_max - r.thermal.t_max) < 3.0
     assert set(r.dc) == {"+3V3", "+5V"} and "+3V3" in r.pdn and "USB_P" in r.tolerance
+    assert status[("channel CLK", "insertion loss up to 3 GHz")] == "pass"
 
 
 def test_reports(demo_result):

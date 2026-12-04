@@ -9,6 +9,7 @@ comes in and where it goes, and get one report that answers:
 | How hot does the board get? | layered heat conduction through the real copper of each layer, convection, radiation, chassis contacts | temperature maps, junction temperatures; copper loss and temperature solved together |
 | Are the tracks the impedance they should be? | 2-D field solve of the cross-section each track really has, from the board's own stackup | Z0 / Zdiff per net, delay, length with no reference plane, length over a plane split |
 | Will the impedance survive manufacturing? | response to etch, dielectric, permittivity and copper tolerances | 3-sigma range and yield |
+| What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as inductances, cascaded | insertion loss, return loss, delay, Touchstone `.s2p` |
 | Is the power plane quiet? | 2-D Helmholtz cavity of the plane pair with the decoupling capacitors | impedance against frequency, anti-resonances, check against a target |
 
 Every number is checked against a limit and the run ends in **PASS / FAIL**, as a
@@ -59,7 +60,7 @@ The demo is a 60 × 40 mm four-layer board with five faults planted in it. The
 report finds them:
 
 ```text
-fempcb demo board: FAIL (12 of 18 checks pass)
+fempcb demo board: FAIL (15 of 21 checks pass)
   rail +3V3
     [PASS] voltage drop at U3: 0.1751 % (limit 3 %) - 5.8 mV of 3.3 V
     [FAIL] current density: 25.69 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.7x the copper cross-section
@@ -72,6 +73,9 @@ fempcb demo board: FAIL (12 of 18 checks pass)
     [PASS] USB_P differential, target 90 ohm: 3.338 % off (limit 10 % off) - Zdiff 93.0 ohm with USB_N
     [FAIL] CLK length over a plane gap: 2.452 mm (limit 0 mm)
     [FAIL] USB_P manufacturing yield: 97.33 % (limit 99 %) - 3-sigma range 84.3 .. 102.0 ohm on F.Cu
+  channel CLK
+    [PASS] insertion loss up to 3 GHz: 0.8477 dB (limit 1.5 dB) - U2.6 to U3.3, 69.8 mm
+    [PASS] return loss up to 3 GHz: 39.46 dB (limit 15 dB)
   plane impedance +3V3
     [FAIL] |Z| at U2 up to 200 MHz: 367.6 mohm (limit 165 mohm) - worst at 196 MHz
 ```
@@ -83,6 +87,7 @@ The full page it writes: [docs/demo_report.html](docs/demo_report.html)
 |---|---|
 | ![temperature](docs/img/demo_thermal.png) | ![plane impedance](docs/img/demo_pdn.png) |
 | ![track impedance](docs/img/demo_zscan.png) | ![tolerance](docs/img/demo_tolerance.png) |
+| ![warm-up](docs/img/demo_transient.png) | ![routed net](docs/img/demo_channel.png) |
 
 ## Your own board
 
@@ -126,6 +131,7 @@ works as a CI gate on the board file. The project format is described in
 | `fempcb heat board --power U1=1.2 --power Q3=0.8 --airflow 1.5` | board temperature |
 | `fempcb zscan board --nets 'USB_*' --csv z.csv` | impedance of routed tracks |
 | `fempcb synth board --layer In2.Cu --zdiff 100 --gap 0.15 --tolerance` | width for a target impedance on this stackup, with the manufacturing spread |
+| `fempcb netsp board --net CLK --from U2.6 --to U7.3 --out clk.s2p` | S-parameters of the route of a net between two pads |
 | `fempcb pdnz board --net +3V3 --port U1` | plane impedance with the capacitors on the net |
 | `fempcb compare old.json new.json` | what changed between two runs (two board revisions); exit code 1 if a check got worse |
 | `fempcb convert board out.hyp` | write HyperLynx `.hyp` or Altium `.PcbDoc` |
@@ -196,6 +202,10 @@ solves it with the 2-D quasi-TEM field solver; equal cross-sections are solved
 once. Pairs are recognised by net name. The same solver gives the width for a
 target impedance and the response to tolerances.
 
+**Routed nets.** The tracks of a net are followed from pad to pad (through
+T junctions and vias); each piece gets the line parameters of its own
+cross-section and the ABCD matrices are cascaded.
+
 **Plane impedance.** Between two close planes the voltage obeys a 2-D
 Helmholtz equation. It is solved on the real outline of the power shape with
 skin and dielectric loss; capacitors are series R-L-C branches at their
@@ -203,7 +213,7 @@ position.
 
 ## Validation
 
-`pytest` runs 74 tests. Those with a closed-form reference:
+`pytest` runs 77 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -219,6 +229,7 @@ position.
 | Two-resistor component on a clamped board | Tj − Tboard = P · θJB | 2 % |
 | Warm-up after switch-on | ends at the steady solution; monotonic | 0.05 K |
 | Track over a plane, from a layout | the cross-section solver itself | 3 % |
+| Routed net over one cross-section | the single line of the same length; reciprocity; passivity | 0.02 in \|S21\| |
 | Rectangular plane pair | 1/(ωC) at low frequency; first cavity mode c/(2a√εr) | 0.1 %; 1 % |
 | Cooling fin, slab, trace with copper tempco | closed forms | 0.1 % or better |
 | S-parameters | reciprocity, passivity, matched delay | 1e-9 |
@@ -239,7 +250,8 @@ repository yet.
   no airflow solution: for a board in an enclosure the coefficients are yours
   to choose. Components conduct through their footprint only.
 - Impedance is quasi-TEM and per segment: no via stubs, no bends, no
-  frequency-dependent reference. Reference planes are found from the copper
+  frequency-dependent reference. In the S-parameters of a route a via is a
+  series inductance only, and coupling to neighbouring nets is left out. Reference planes are found from the copper
   under the track; a pair is recognised by `_P/_N`, `+/-` or `DP/DM` names.
 - Plane impedance uses the layer pair with the largest capacitance of the net
   and one loop inductance for every capacitor (0.8 nH unless set). A routed

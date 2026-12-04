@@ -80,6 +80,7 @@ class ProjectResult:
     transient: object = field(default=None, repr=False)
     zscan: object = field(default=None, repr=False)
     pdn: dict = field(default_factory=dict, repr=False)      # net -> (PlaneZResult, spec)
+    channels: list = field(default_factory=list, repr=False)  # (NetPathResult, spec)
     tolerance: dict = field(default_factory=dict, repr=False)  # net -> ToleranceResult
     checks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
@@ -126,6 +127,13 @@ class ProjectResult:
                 "frequency_hz": [float(f) for f in r.freqs],
                 "z_ohm": {k: [float(abs(v)) for v in z] for k, z in r.z.items()},
                 "anti_resonances": {k: [{"f_hz": f, "z_ohm": z} for f, z in r.resonances(k)] for k in r.z}}
+        d["channels"] = [{"net": r.net, "from": r.start, "to": r.end, "length_mm": r.length / MM,
+                          "delay_ps": r.delay * 1e12, "frequency_hz": [float(f) for f in r.freqs],
+                          "insertion_loss_db": [float(v) for v in r.insertion_loss_db()],
+                          "return_loss_db": [float(v) for v in r.return_loss_db()],
+                          "sections": [{"kind": q.kind, "layer": q.layer, "length_mm": q.length / MM,
+                                        "z0": None if not np.isfinite(q.z0) else q.z0} for q in r.sections]}
+                         for r, _ in self.channels]
         for net, t in self.tolerance.items():
             d["tolerance"][net] = {"layer": t.layer, "width_um": t.width * 1e6,
                                    "gap_um": None if t.gap is None else t.gap * 1e6,
@@ -397,6 +405,27 @@ def run_project(proj, layout=None, progress=None):
                        t.get("yield_min_percent"), "%",
                        f"3-sigma range {tr.p_low:.1f} .. {tr.p_high:.1f} ohm on {layer}", lower=True)
         res.timings["impedance"] = time.time() - t0
+
+    # ---- routed channels
+    if proj.get("channels"):
+        from .netline import net_sparams
+        t0 = time.time()
+        scan = ImpedanceScan(layout, refine=(zp or {}).get("refine", 0.5))
+        for spec in proj["channels"]:
+            say(f"S-parameters of {spec['net']}")
+            f_hi = float(spec.get("f_max_hz", 5e9))
+            freqs = np.linspace(f_hi / 200, 2 * f_hi, 400)
+            r = net_sparams(layout, spec["net"], spec["from"], spec["to"], freqs, scan=scan)
+            res.channels.append((r, spec))
+            g = f"channel {spec['net']}"
+            band = freqs <= f_hi
+            _check(res.checks, g, f"insertion loss up to {f_hi / 1e9:g} GHz", float(r.insertion_loss_db()[band].max()),
+                   spec.get("max_insertion_loss_db"), "dB", f"{spec['from']} to {spec['to']}, {r.length / MM:.1f} mm")
+            _check(res.checks, g, f"return loss up to {f_hi / 1e9:g} GHz", float(r.return_loss_db()[band].min()),
+                   spec.get("min_return_loss_db"), "dB", "", lower=True)
+            _check(res.checks, g, "delay", r.delay * 1e12, spec.get("max_delay_ps"), "ps")
+            res.warnings += [f"{spec['net']}: {w}" for w in r.warnings]
+        res.timings["channels"] = time.time() - t0
 
     # ---- plane impedance
     if proj.get("pdn"):

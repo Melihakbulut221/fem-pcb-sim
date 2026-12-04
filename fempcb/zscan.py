@@ -197,16 +197,47 @@ class ImpedanceScan:
             self._cache[key] = xs.solve(refine=self.refine)
         return self._cache[key]
 
+    def prepare(self):
+        """Rasterise the copper once: plane coverage around each point."""
+        if getattr(self, "_grid", None) is None:
+            lay = self.layout
+            grid = Grid.for_layout(lay, self.pitch)
+            win = max(3, int(round(1.5e-3 / self.pitch)) | 1)
+            wl = max(3, int(round(0.6e-3 / self.pitch)) | 1)
+            fills = {name: raster_layer(lay, name, grid) for name in lay.copper_layers}
+            self._cover = {n: uniform_filter(f, size=win, mode="constant") for n, f in fills.items()}
+            self._local = {n: uniform_filter(f, size=wl, mode="constant") for n, f in fills.items()}
+            self._grid = grid
+        return self._grid, self._cover, self._local
+
+    def refs_at(self, layer, x, y):
+        """Reference planes (above, below) seen by a track on ``layer`` at a point."""
+        grid, cover, _ = self.prepare()
+        copper = self.layout.copper_layers
+        k = copper.index(layer)
+        i, j = grid.cell(x, y)
+
+        def find(step):
+            q = k + step
+            while 0 <= q < len(copper):
+                if cover[copper[q]][i, j] >= self.plane_fraction:
+                    return copper[q]
+                q += step
+            return None
+        return find(-1), find(+1)
+
+    def line(self, layer, width, x, y):
+        """Solved transmission line of a track of ``width`` on ``layer`` at a
+        point, with its references; ``(None, refs)`` when there is no plane."""
+        up, down = self.refs_at(layer, x, y)
+        if up is None and down is None:
+            return None, (up, down)
+        return self._solve(layer, width, up, down), (up, down)
+
     def run(self):
         lay = self.layout
         copper = lay.copper_layers
-        grid = Grid.for_layout(lay, self.pitch)
-        win = max(3, int(round(1.5e-3 / self.pitch)) | 1)
-        cover = {name: uniform_filter(raster_layer(lay, name, grid), size=win, mode="constant")
-                 for name in copper}
-        wl = max(3, int(round(0.6e-3 / self.pitch)) | 1)
-        local = {name: uniform_filter(raster_layer(lay, name, grid), size=wl, mode="constant")
-                 for name in copper}
+        grid, cover, local = self.prepare()
         warnings, segments = [], []
 
         def plane_at(name, x, y):

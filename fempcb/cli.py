@@ -110,6 +110,15 @@ def _layout_parsers(sub):
     p.add_argument("--esr", type=float, default=15.0, help="capacitor series resistance, mohm")
     p.add_argument("--target", type=float, help="target impedance in mohm, drawn on the plot")
     p.add_argument("--plot", help="PNG of |Z| against frequency")
+    p = sub.add_parser("netsp", help="S-parameters of a routed net between two pads")
+    p.add_argument("board")
+    p.add_argument("--net", required=True)
+    p.add_argument("--from", dest="start", required=True, help="pad at one end, e.g. U2.6")
+    p.add_argument("--to", dest="end", required=True, help="pad at the other end")
+    p.add_argument("--fmax", type=float, default=10e9)
+    p.add_argument("--points", type=int, default=400)
+    p.add_argument("--out", help="Touchstone .s2p file to write")
+    p.add_argument("--plot", help="PNG of insertion and return loss")
     p = sub.add_parser("synth", help="track width for a target impedance on the board's stackup")
     p.add_argument("board")
     p.add_argument("--layer", required=True)
@@ -273,6 +282,24 @@ def _cmd_pdnz(a):
     return 0
 
 
+def _cmd_netsp(a):
+    from .layout import read_layout
+    from .netline import net_sparams
+    lay = read_layout(a.board)
+    freqs = np.linspace(a.fmax / a.points, a.fmax, a.points)
+    r = net_sparams(lay, a.net, a.start, a.end, freqs)
+    print(r.summary())
+    if a.out:
+        write_touchstone(a.out, freqs, r.s)
+        print(f"wrote {a.out}")
+    if a.plot:
+        from . import viz
+        with open(a.plot, "wb") as fh:
+            fh.write(viz.fig_channel(r))
+        print(f"wrote {a.plot}")
+    return 0
+
+
 def _cmd_synth(a):
     from .design import impedance_on_layer, reference_layers, tolerance_analysis, width_for_impedance
     from .layout import read_layout
@@ -325,7 +352,7 @@ def _cmd_gui(a):
 
 _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
                 "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz,
-                "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare}
+                "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare, "netsp": _cmd_netsp}
 
 
 def main(argv=None):

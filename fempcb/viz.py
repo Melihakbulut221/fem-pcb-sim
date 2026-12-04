@@ -216,3 +216,24 @@ def fig_transient(result, limit=None):
     ax.grid(True, alpha=0.25)
     ax.legend(fontsize=8)
     return _png(fig)
+
+
+def fig_channel(result, il_limit=None, rl_limit=None, f_max=None):
+    """Insertion and return loss of a routed net."""
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(8.2, 4.0))
+    f = result.freqs / 1e9
+    ax.plot(f, -result.insertion_loss_db(), lw=1.8, label="S21 (insertion loss)")
+    ax.plot(f, -result.return_loss_db(), lw=1.2, label="S11 (return loss)")
+    x1 = (f_max or result.freqs[-1]) / 1e9
+    if il_limit is not None:
+        ax.plot([f[0], x1], [-il_limit, -il_limit], color="tab:red", ls="--", lw=1.0, label="insertion loss limit")
+    if rl_limit is not None:
+        ax.plot([f[0], x1], [-rl_limit, -rl_limit], color="tab:purple", ls=":", lw=1.0, label="return loss limit")
+    ax.set_ylim(max(-60.0, float(-result.return_loss_db().max()) - 5.0), 1.0)
+    ax.set_xlabel("frequency (GHz)")
+    ax.set_ylabel("dB")
+    ax.set_title(f"{result.net}: {result.start} to {result.end}, {result.length * 1e3:.1f} mm", fontsize=10)
+    ax.grid(True, alpha=0.25)
+    ax.legend(fontsize=8)
+    return _png(fig)

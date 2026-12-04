@@ -93,6 +93,9 @@ def figures(result):
         out[f"pdn_{net}"] = viz.fig_pdn(r, tgt * 1e-3 if tgt else None, spec.get("f_max_hz"))
     for net, t in result.tolerance.items():
         out[f"tol_{net}"] = viz.fig_tolerance(t)
+    for k, (r, spec) in enumerate(result.channels):
+        out[f"chan_{k}"] = viz.fig_channel(r, spec.get("max_insertion_loss_db"), spec.get("min_return_loss_db"),
+                                           spec.get("f_max_hz"))
     return out
 
 
@@ -227,6 +230,19 @@ def html_report(result, figs=None):
                 p.append(f"<tr><td>{_e(c.name)}</td><td class=n>{cv}</td><td class=n>{c.esr * 1e3:g}</td>"
                          f"<td class=n>{c.esl * 1e9:g}</td><td class=n>{c.srf / 1e6:.2f}</td></tr>")
             p.append("</table>")
+        p.append("</div>")
+
+    for k, (r, spec) in enumerate(result.channels):
+        p.append(f"<h2>{_e(r.net)}: route from {_e(r.start)} to {_e(r.end)}</h2><div class=card>")
+        p.append(_checks_table([c for c in result.checks if c.group == f"channel {r.net}"]))
+        vias = sum(q.kind == "via" for q in r.sections)
+        bare = sum(q.length for q in r.sections if q.kind == "bare")
+        p.append(f"<p class=mute>{r.length * 1e3:.1f} mm in {len(r.sections)} pieces, {vias} vias"
+                 + (f", {bare * 1e3:.1f} mm without a reference plane" if bare else "")
+                 + ". Each piece is a transmission line with the cross-section it has on the board; "
+                   "vias are a series inductance.</p>")
+        if f"chan_{k}" in figs:
+            p.append(_img(figs[f"chan_{k}"], "insertion and return loss"))
         p.append("</div>")
 
     for net, t in result.tolerance.items():

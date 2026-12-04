@@ -96,5 +96,15 @@
       "transient_a": 1.0,
       "ripple_percent": 5.0
     }
+  ],
+  "channels": [
+    {
+      "net": "CLK",
+      "from": "U2.6",
+      "to": "U3.3",
+      "f_max_hz": 3000000000.0,
+      "max_insertion_loss_db": 1.5,
+      "min_return_loss_db": 15.0
+    }
   ]
 }
