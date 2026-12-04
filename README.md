@@ -140,7 +140,9 @@ fempcb run my_board.fempcb.json --junit result.xml
 ```
 
 The exit code is 0 when every check passes and 1 otherwise, so the same line
-works as a CI gate on the board file. The project format is described in
+works as a CI gate on the board file. `fempcb run my_board.kicad_pcb --open`
+does both steps at once on the guessed values, to see what a report of the
+board looks like before any number is filled in. The project format is described in
 [docs/project-file.md](docs/project-file.md).
 
 **One question at a time:**
@@ -240,7 +242,7 @@ position.
 
 ## Validation
 
-`pytest` runs 88 tests. Those with a closed-form reference:
+`pytest` runs 90 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -251,6 +253,10 @@ position.
 | 0.2 and 0.5 mm tracks at 0°, 30°, 45°, two grid pitches | ρ L / (W t) | 5 % |
 | 1 mm wide poured strip at 0°, 30°, 45°, three grid pitches | ρ L / (W t) | 4 % |
 | KiCad 7 file, the same in KiCad 10 syntax, and its IPC-2581 and ODB++ exports by KiCad | same nets, pads, stackup; DC drop of a routed track with a via against ρ L / (W t) | 6 % |
+| Near-end and far-end crosstalk coefficients of a coupled microstrip | the four-port modal solution of the same pair at slow edges | 3 % |
+| Differential route of a pair (Sdd21) | S31 − S41 of the four-port coupled line | 0.02 in magnitude |
+| Via stub notch in the insertion loss of a route | quarter-wave frequency c / (4 l √εr) | 1 % |
+| Supply plus return drop of two equal strips | 2 ρ L / (W t) | 4 % |
 | Two layers joined by two vias | current shared equally, total conserved | 2 % |
 | Board with one heat source | energy balance; mean rise = P / (h A) | 1e-6; 15 % |
 | Radiation | energy balance with the T⁴ law | 0.3 % |

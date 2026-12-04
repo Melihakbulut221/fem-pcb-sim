@@ -66,7 +66,7 @@ def _layout_parsers(sub):
     p.add_argument("board")
     p.add_argument("-o", "--out", help="project file (default: <board>.fempcb.json)")
     p = sub.add_parser("run", help="run a project file and check every limit")
-    p.add_argument("project")
+    p.add_argument("project", help="project file; or a board, for a first run on guessed sources and loads")
     p.add_argument("--report", help="HTML report to write (default: <project>.html)")
     p.add_argument("--json", help="JSON results to write")
     p.add_argument("--junit", help="JUnit XML to write (for CI)")
@@ -194,6 +194,17 @@ def _cmd_init(a):
 def _cmd_run(a):
     from .project import run_project
     from .report import write_reports
+    if os.path.isdir(a.project) or not a.project.lower().endswith(".json"):
+        # a board instead of a project: start from the guesses, as `init` writes them
+        stem = a.project.rstrip("/\\") if os.path.isdir(a.project) else os.path.splitext(a.project)[0]
+        project = stem + ".fempcb.json"
+        if os.path.exists(project):
+            print(f"using the project beside the board: {project}", file=sys.stderr)
+        else:
+            _cmd_init(argparse.Namespace(board=a.project, out=project))
+            print("running it as it is: the result shows what the report looks like, not whether the board "
+                  "is good", file=sys.stderr)
+        a.project = project
     res = run_project(a.project, progress=lambda m: print(f"... {m}", file=sys.stderr))
     print(res.summary())
     html_path = None if a.no_report else (a.report or os.path.splitext(a.project)[0] + ".html")

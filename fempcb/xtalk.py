@@ -57,6 +57,12 @@ class CrosstalkResult:
         cs = self.couplings if net is None else self.of(net)
         return cs[0] if cs else None
 
+    def total(self, net):
+        """Upper bound with every aggressor of ``net`` switching the same
+        way at once: (sum of the near ends, sum of the far ends)."""
+        cs = self.of(net)
+        return float(sum(c.next for c in cs)), float(sum(c.fext for c in cs))
+
     def summary(self, limit=15):
         out = [f"crosstalk at {self.rise_time * 1e12:.0f} ps rise time: {len(self.couplings)} coupled pairs of nets "
                f"on {len(self.victims)} victim nets"]

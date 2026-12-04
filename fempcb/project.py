@@ -579,6 +579,10 @@ def run_project(proj, layout=None, progress=None):
             _check(res.checks, "crosstalk", f"{c.victim} from {c.aggressor}", 100 * c.worst, limit, "%",
                    f"{end} end, {c.length / MM:.1f} mm side by side at {c.gap / MM:.2f} mm on {c.layer}")
             _place(res.checks, c.x, c.y, c.layer)
+            others = len(xr.of(c.victim))
+            if others > 1:
+                res.checks[-1].detail += (f"; {others} aggressors, at most {100 * max(xr.total(c.victim)):.2f} % "
+                                          "if all switch together")
             if res.checks[-1].status == "fail" and c.next >= c.fext:
                 # backward coupling falls roughly with the square of the centre distance
                 res.checks[-1].detail += (f"; about {np.sqrt(100 * c.worst / limit):.1f}x the centre spacing, "

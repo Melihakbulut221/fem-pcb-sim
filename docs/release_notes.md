@@ -20,6 +20,7 @@ start.
 
 - ODB++ jobs are read (`.zip`, `.tgz` or the job folder), checked against the KiCad files of 24 boards exported by KiCad 10
 - The report shows where the failed checks are: numbered marks on the board, the same numbers in the table; the JSON result carries the position of each check
+- `fempcb run board.kicad_pcb` works without a project file: it writes the starter project beside the board and runs it
 - KiCad custom-shaped pads keep their drawn copper (they could leave a part unconnected before)
 - Differential pairs in the routed-net S-parameters: Sdd of the pair as drawn, skew inside the pair (`partner` in `channels`, `fempcb netsp --partner`)
 - Heat sink on a component (`theta_sa`)

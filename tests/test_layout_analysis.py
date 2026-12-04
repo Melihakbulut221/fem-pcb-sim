@@ -483,6 +483,18 @@ def test_via_stub_notch_sits_at_the_quarter_wave_frequency():
     assert not r2.stubs and r2.insertion_loss_db().max() < 3
 
 
+def test_crosstalk_coefficients_against_the_four_port_of_the_coupled_line():
+    """Slow edges: near end 2 kb w Td, far end |kf| w Td, from the modal solution."""
+    tl = presets.microstrip(0.2e-3, 0.11e-3, 4.1, 35e-6, 0.0, n=2, s=0.2e-3, sigma=1e12).solve(refine=0.7)
+    p, length = tl.pair(), 0.05
+    td = length * np.sqrt(0.5 * (p["eps_odd"] + p["eps_even"])) / 299792458.0
+    for f in (2e7, 1e8):
+        s = tl.sparams([f], length, z_ref=float(np.sqrt(p["z_odd"] * p["z_even"])))[0]
+        wt = 2 * np.pi * f * td
+        assert abs(s[1, 0]) == pytest.approx(2 * p["k_next"] * wt, rel=0.02)
+        assert abs(s[3, 0]) == pytest.approx(abs(p["k_fext"]) * wt, rel=0.03)
+
+
 def test_crosstalk_of_two_parallel_microstrips():
     from fempcb.xtalk import CrosstalkScan
     w, gap, h, er, cu = 0.2e-3, 0.2e-3, 0.11e-3, 4.1, 35e-6
@@ -504,6 +516,7 @@ def test_crosstalk_of_two_parallel_microstrips():
     assert c.k_next == pytest.approx(pair["k_next"], rel=0.03)
     assert c.next == pytest.approx(pair["k_next"] * 2 * td / 5e-9, rel=0.03)          # short against the edge
     assert c.fext == pytest.approx(abs(pair["k_fext"]) * td / 5e-9, rel=0.05)
+    assert slow.total("A") == pytest.approx((c.next, c.fext))                          # one aggressor only
     fast = CrosstalkScan(lay, nets="A", rise_time=100e-12).run()
     assert [q.victim for q in fast.couplings] == ["A"]
     assert fast.worst().next == pytest.approx(pair["k_next"], rel=0.03)              # saturated
@@ -630,6 +643,20 @@ def test_cli_run_exit_code_and_outputs(tmp_path):
     proj["crosstalk"]["max_percent"] = 5.0
     (tmp_path / "p.json").write_text(json.dumps(proj))
     assert main(["run", str(tmp_path / "p.json"), "--no-report"]) == 0
+
+
+def test_cli_run_takes_a_board_and_writes_its_starter_project(tmp_path):
+    import shutil
+    board = tmp_path / "demo_board.hyp"
+    shutil.copy(os.path.join(DEMO, "demo_board.hyp"), board)
+    code = main(["run", str(board), "--no-report"])
+    proj = json.loads((tmp_path / "demo_board.fempcb.json").read_text())
+    assert code in (0, 1) and proj["board"] == "demo_board.hyp" and proj["rails"]
+    proj["rails"] = proj["rails"][:1]                             # an edited project beside the board is kept
+    proj.pop("thermal", None), proj.pop("impedance", None), proj.pop("crosstalk", None)
+    (tmp_path / "demo_board.fempcb.json").write_text(json.dumps(proj))
+    main(["run", str(board), "--no-report", "--json", str(tmp_path / "r.json")])
+    assert len(json.loads((tmp_path / "r.json").read_text())["rails"]) == 1
 
 
 def test_cli_compare_revisions(tmp_path, capsys):

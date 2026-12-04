@@ -146,7 +146,8 @@ with them as a coupled line on the board's stackup. For each pair of nets the
 couplings along the route add up to a near-end and a far-end noise, as a share
 of the aggressor's swing, for an aggressor edge of `rise_time_ps` on a matched
 victim. The ten worst victims are each checked against `max_percent`; the
-report lists the twenty strongest pairs with their place on the board. The two
+report lists the twenty strongest pairs with their place on the board. A victim with several
+aggressors also gets the sum, the bound for all of them switching together. The two
 nets of a differential pair are not aggressors of each other. Runs with no
 reference plane under them are left out and counted in a warning.
 
