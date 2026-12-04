@@ -20,7 +20,7 @@ start.
 
 - Return path: `"return": "GND"` on a rail solves the ground side too and checks supply plus return drop
 - Warm-up run: board temperature against time after power-on, time to reach a limit
-- S-parameters of a routed net between two pads (`fempcb netsp`, `channels` in the project file), insertion and return loss checks
+- S-parameters of a routed net between two pads (`fempcb netsp`, `channels` in the project file), insertion and return loss checks; vias as coaxial sections with their open stubs, stub resonance check
 - `fempcb compare old.json new.json`: what changed between two runs of a board
 - Tracks and pours are painted by area coverage, so copper resistance no longer depends on the grid (thin and angled tracks were off by 20–50 %, now 1–3 %)
 - A load that is not connected to its source is reported as a failed check instead of stopping the run

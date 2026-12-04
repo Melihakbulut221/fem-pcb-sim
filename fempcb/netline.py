@@ -2,7 +2,8 @@
 
 The tracks of the net are followed from one pad to another; every piece is
 a transmission line with the cross-section it really has (from the impedance
-scan), vias are series inductances, and the pieces are cascaded.  The result
+scan), a via is a short coaxial line with the unused rest of its barrel
+as an open stub, and the pieces are cascaded.  The result
 is the insertion loss, return loss and delay of the route as drawn, and a
 Touchstone file for a circuit simulator.
 """
@@ -18,6 +19,7 @@ from .zscan import ImpedanceScan
 
 MU0 = 4e-7 * np.pi
 C0 = 299792458.0
+EPS0 = 8.8541878128e-12
 
 
 @dataclass
@@ -28,6 +30,14 @@ class Section:
     width: float = 0.0
     z0: float = np.nan
     eps_eff: float = np.nan
+
+
+@dataclass
+class ViaStub:
+    x: float
+    y: float
+    length: float
+    resonance: float     # quarter-wave frequency of the open stub
 
 
 @dataclass
@@ -42,6 +52,12 @@ class NetPathResult:
     delay: float = 0.0
     z_ref: float = 50.0
     warnings: list = field(default_factory=list)
+    stubs: list = field(default_factory=list)     # ViaStub of every via the route passes
+
+    @property
+    def worst_stub(self):
+        """The longest via stub on the route (None when there is none)."""
+        return max(self.stubs, key=lambda q: q.length) if self.stubs else None
 
     def insertion_loss_db(self):
         return -20 * np.log10(np.maximum(np.abs(self.s[:, 1, 0]), 1e-30))
@@ -56,6 +72,10 @@ class NetPathResult:
         out = [f"net {self.net}: {self.start} to {self.end}, {self.length * 1e3:.1f} mm, {vias} vias, "
                f"delay {self.delay * 1e12:.0f} ps"
                + (f", Z0 {min(z):.1f} .. {max(z):.1f} ohm" if z else "")]
+        if self.stubs:
+            q = self.worst_stub
+            out.append(f"  {len(self.stubs)} via stubs, longest {q.length * 1e3:.2f} mm at "
+                       f"({q.x * 1e3:.1f}, {q.y * 1e3:.1f}) mm: quarter-wave resonance {q.resonance / 1e9:.1f} GHz")
         if bare:
             out.append(f"  {bare * 1e3:.1f} mm has no reference plane (modelled as a bare wire)")
         il, rl = self.insertion_loss_db(), self.return_loss_db()
@@ -98,7 +118,8 @@ def trace_path(layout, net, start, end):
     """Shortest route along the tracks and vias of ``net`` between two pads.
 
     Returns a list of ``("track", track, length, (x, y) of the middle)`` and
-    ``("via", via, height)`` items in order.
+    ``("via", via, height, layer, layer)`` items in order (one per pair of
+    neighbouring copper layers the barrel is followed through).
     """
     pa = layout.find_pads(start, net)[0]
     pb = layout.find_pads(end, net)[0]
@@ -140,7 +161,7 @@ def trace_path(layout, net, start, end):
         stack = [node(v.x, v.y, f"via:{id(v)}:{l}") for l in span]
         for (la, na), (lb, nb) in zip(zip(span[:-1], stack[:-1]), zip(span[1:], stack[1:])):
             h = abs(z[lb] - z[la])
-            edges.append((na, nb, h, ("via", v, h)))
+            edges.append((na, nb, h, ("via", v, h, la, lb)))
         for l, nv in zip(span, stack):
             for q in near(v.x, v.y, l, 0.5 * v.size + 20e-6):
                 edges.append((nv, q, 1e-9, None))
@@ -179,8 +200,13 @@ def trace_path(layout, net, start, end):
     return path[::-1]
 
 
-def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=None):
-    """S-parameters of the route of ``net`` from pad ``start`` to pad ``end``."""
+def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=None, antipad_clearance=0.2e-3):
+    """S-parameters of the route of ``net`` from pad ``start`` to pad ``end``.
+
+    A via is a short coaxial line (the barrel inside its anti-pads, taken as
+    the via pad plus ``antipad_clearance`` all round) between the layers the
+    route uses; what is left of the barrel beyond them is an open stub.
+    """
     freqs = np.atleast_1d(np.asarray(freqs, dtype=float))
     scan = scan or ImpedanceScan(layout, nets=[net], refine=refine)
     path = trace_path(layout, net, start, end)
@@ -196,13 +222,36 @@ def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=Non
 
     cache, sections, warnings = {}, [], []
     length = delay = 0.0
-    for item in path:
+    z_cu = layout.layer_z()
+    diel = [l for l in layout.stackup if l.kind == "dielectric"]
+    eps_via = (sum(l.thickness for l in diel) / sum(l.thickness / l.eps_r for l in diel)) if diel else 4.3
+    stubs = []
+    k = 0
+    while k < len(path):
+        item = path[k]
+        k += 1
         if item[0] == "via":
-            _, v, h = item
-            ind = MU0 / (2 * np.pi) * h * (np.log(4 * h / max(v.drill, 1e-5)) + 1.0)
-            cascade(1.0, 1j * w * max(ind, 0.0), 0.0, 1.0)
-            sections.append(Section("via", "", h))
+            # the whole stay in one barrel: followed layers, and what hangs beyond them
+            v, used = item[1], {item[3], item[4]}
+            while k < len(path) and path[k][0] == "via" and path[k][1] is v:
+                used |= {path[k][3], path[k][4]}
+                k += 1
+            zs = [z_cu[l] for l in used]
+            ends = [z_cu[l] for l in v.layers]
+            h = max(zs) - min(zs)
+            d_in = max(v.drill, 50e-6)
+            d_out = max(v.size, d_in) + 2 * antipad_clearance
+            lg = np.log(d_out / d_in)
+            z0v = np.sqrt(MU0 / (EPS0 * eps_via)) * lg / (2 * np.pi)       # barrel in its anti-pads as a coax
+            beta = w * np.sqrt(eps_via) / C0
+            for stub in (min(zs) - min(ends), max(ends) - max(zs)):       # open stub above, then below
+                if stub > 20e-6:
+                    cascade(1.0, 0.0, 1j * np.tan(beta * stub) / z0v, 1.0)
+                    stubs.append(ViaStub(v.x, v.y, stub, C0 / (4 * stub * np.sqrt(eps_via))))
+            cascade(np.cos(beta * h), 1j * z0v * np.sin(beta * h), 1j * np.sin(beta * h) / z0v, np.cos(beta * h))
+            sections.append(Section("via", "", h, v.drill, float(z0v), float(eps_via)))
             length += h
+            delay += h * np.sqrt(eps_via) / C0
             continue
         _, t, ell, (mx, my) = item
         tl, refs = scan.line(t.layer, t.width, mx, my)
@@ -226,11 +275,12 @@ def net_sparams(layout, net, start, end, freqs, z_ref=50.0, refine=0.5, scan=Non
     if any(s.kind == "bare" for s in sections):
         warnings.append("part of the route has no reference plane; that part is a rough inductance only")
     if any(s.kind == "via" for s in sections):
-        warnings.append("vias are a series inductance only: no stub, pad or anti-pad capacitance")
+        warnings.append(f"vias are a coaxial line with an assumed anti-pad {antipad_clearance * 1e3:.2f} mm "
+                        "larger than the via pad all round; pad capacitance is left out")
     den = A + B / z_ref + C * z_ref + D
     s = np.empty((len(freqs), 2, 2), complex)
     s[:, 0, 0] = (A + B / z_ref - C * z_ref - D) / den
     s[:, 1, 0] = 2.0 / den
     s[:, 0, 1] = 2.0 * (A * D - B * C) / den
     s[:, 1, 1] = (-A + B / z_ref - C * z_ref + D) / den
-    return NetPathResult(net, start, end, freqs, s, sections, length, delay, z_ref, warnings)
+    return NetPathResult(net, start, end, freqs, s, sections, length, delay, z_ref, warnings, stubs)

@@ -131,6 +131,8 @@ class ProjectResult:
                           "delay_ps": r.delay * 1e12, "frequency_hz": [float(f) for f in r.freqs],
                           "insertion_loss_db": [float(v) for v in r.insertion_loss_db()],
                           "return_loss_db": [float(v) for v in r.return_loss_db()],
+                          "via_stubs": [{"x_mm": q.x / MM, "y_mm": q.y / MM, "length_mm": q.length / MM,
+                                         "resonance_hz": q.resonance} for q in r.stubs],
                           "sections": [{"kind": q.kind, "layer": q.layer, "length_mm": q.length / MM,
                                         "z0": None if not np.isfinite(q.z0) else q.z0} for q in r.sections]}
                          for r, _ in self.channels]
@@ -486,6 +488,15 @@ def run_project(proj, layout=None, progress=None):
             _check(res.checks, g, f"return loss up to {f_hi / 1e9:g} GHz", float(r.return_loss_db()[band].min()),
                    spec.get("min_return_loss_db"), "dB", "", lower=True)
             _check(res.checks, g, "delay", r.delay * 1e12, spec.get("max_delay_ps"), "ps")
+            if r.stubs:
+                q = r.worst_stub
+                f_min = float(spec.get("min_stub_resonance_hz", 3.0 * f_hi))
+                _check(res.checks, g, "via stub resonance", q.resonance / 1e9, f_min / 1e9, "GHz",
+                       f"{q.length / MM:.2f} mm stub at ({q.x / MM:.1f}, {q.y / MM:.1f}) mm, "
+                       f"{len(r.stubs)} stubs on the route", lower=True)
+                if res.checks[-1].status == "fail":
+                    res.checks[-1].detail += (f"; back-drill it or leave the via on the far layer: at most "
+                                              f"{q.length * q.resonance / f_min / MM:.2f} mm of stub")
             res.warnings += [f"{spec['net']}: {w}" for w in r.warnings]
         res.timings["channels"] = time.time() - t0
 

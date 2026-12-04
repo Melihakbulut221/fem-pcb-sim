@@ -9,7 +9,7 @@ comes in and where it goes, and get one report that answers:
 | How hot does the board get? | layered heat conduction through the real copper of each layer, convection, radiation, chassis contacts | temperature maps, junction temperatures; copper loss and temperature solved together |
 | Are the tracks the impedance they should be? | 2-D field solve of the cross-section each track really has, from the board's own stackup | Z0 / Zdiff per net, delay, length with no reference plane, length over a plane split |
 | Will the impedance survive manufacturing? | response to etch, dielectric, permittivity and copper tolerances | 3-sigma range and yield |
-| What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as inductances, cascaded | insertion loss, return loss, delay, Touchstone `.s2p` |
+| What does a routed net do to a signal? | every piece of the route as a transmission line with its own cross-section, vias as coaxial sections with their open stubs, cascaded | insertion loss, return loss, delay, via stub resonance, Touchstone `.s2p` |
 | Is the power plane quiet? | 2-D Helmholtz cavity of the plane pair with the decoupling capacitors | impedance against frequency, anti-resonances, check against a target |
 
 Every number is checked against a limit and the run ends in **PASS / FAIL**, as a
@@ -216,7 +216,7 @@ position.
 
 ## Validation
 
-`pytest` runs 81 tests. Those with a closed-form reference:
+`pytest` runs 82 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -254,9 +254,10 @@ repository yet.
   optional warm-up from ambient with constant powers). There is
   no airflow solution: for a board in an enclosure the coefficients are yours
   to choose. Components conduct through their footprint only.
-- Impedance is quasi-TEM and per segment: no via stubs, no bends, no
-  frequency-dependent reference. In the S-parameters of a route a via is a
-  series inductance only, and coupling to neighbouring nets is left out. Reference planes are found from the copper
+- Impedance is quasi-TEM and per segment: no bends, no frequency-dependent
+  reference. In the S-parameters of a route a via is a coaxial line inside an
+  assumed anti-pad, with the unused barrel as an open stub; pad capacitance
+  and coupling to neighbouring nets are left out. Reference planes are found from the copper
   under the track; a pair is recognised by `_P/_N`, `+/-` or `DP/DM` names.
 - Plane impedance uses the layer pair with the largest capacitance of the net
   and one loop inductance for every capacitor (0.8 nH unless set). A routed

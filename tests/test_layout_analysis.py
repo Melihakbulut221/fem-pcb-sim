@@ -395,6 +395,42 @@ def test_routed_net_sparams(demo, tmp_path):
     assert (tmp_path / "clk.s2p").read_text().count("\n") > 300
 
 
+def test_via_stub_notch_sits_at_the_quarter_wave_frequency():
+    from fempcb.netline import net_sparams
+    lay = Layout("stub")
+    cu, er = 35e-6, 4.0
+    lay.stackup = [StackLayer("F.Cu", "copper", cu), StackLayer("d1", "dielectric", 0.1e-3, er, 0.01),
+                   StackLayer("In1.Cu", "copper", cu), StackLayer("d2", "dielectric", 0.2e-3, er, 0.01),
+                   StackLayer("In2.Cu", "copper", cu), StackLayer("d3", "dielectric", 2.0e-3, er, 0.01),
+                   StackLayer("B.Cu", "copper", cu)]
+    lay.outline = [rect(0, 0, 40, 20)]
+    lay.polygons.append(Polygon("In1.Cu", "GND", rect(0, 0, 40, 20)))
+    lay.polygons.append(Polygon("B.Cu", "GND", rect(0, 0, 40, 20)))
+    lay.tracks.append(Track("F.Cu", "S", 5 * MM, 10 * MM, 20 * MM, 10 * MM, 0.18e-3))
+    lay.tracks.append(Track("In2.Cu", "S", 20 * MM, 10 * MM, 35 * MM, 10 * MM, 0.15e-3))
+    lay.vias.append(Via("S", 20 * MM, 10 * MM, 0.5e-3, 0.25e-3, ("F.Cu", "B.Cu")))
+    for ref, x, layer in (("A", 5, "F.Cu"), ("B", 35, "In2.Cu")):
+        c = Component(ref, "", "", x * MM, 10 * MM, 0.0, "top", ((x - 1) * MM, 9 * MM, (x + 1) * MM, 11 * MM))
+        p = Pad("S", (layer,), x * MM, 10 * MM, "rect", 0.4 * MM, 0.4 * MM, 0.0, 0.0, ref, "1")
+        c.pads.append(p)
+        lay.pads.append(p)
+        lay.components[ref] = c
+    stub = 2.0e-3 + cu                                   # middle of In2 to middle of B.Cu
+    f_res = 299792458.0 / (4 * stub * np.sqrt(er))
+    freqs = np.linspace(0.5 * f_res, 1.5 * f_res, 401)
+    r = net_sparams(lay, "S", "A.1", "B.1", freqs)
+    assert len(r.stubs) == 1 and r.worst_stub.length == pytest.approx(stub, rel=1e-6)
+    assert r.worst_stub.resonance == pytest.approx(f_res, rel=1e-6)
+    notch = freqs[int(np.argmax(r.insertion_loss_db()))]
+    assert notch == pytest.approx(f_res, rel=0.01) and r.insertion_loss_db().max() > 25
+    assert [q.kind for q in r.sections] == ["line", "via", "line"]
+    assert np.all(np.abs(r.s[:, 0, 0]) ** 2 + np.abs(r.s[:, 1, 0]) ** 2 <= 1 + 1e-9)
+    # back-drilled (the via ends where the route leaves it): no stub, no notch
+    lay.vias[0] = Via("S", 20 * MM, 10 * MM, 0.5e-3, 0.25e-3, ("F.Cu", "In2.Cu"))
+    r2 = net_sparams(lay, "S", "A.1", "B.1", freqs)
+    assert not r2.stubs and r2.insertion_loss_db().max() < 3
+
+
 # ---------------------------------------------------------- plane impedance
 def test_plane_cavity_capacitance_and_resonance():
     a, b, d, er = 0.10, 0.08, 0.1e-3, 4.3

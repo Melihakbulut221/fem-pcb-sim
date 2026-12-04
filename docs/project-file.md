@@ -116,7 +116,10 @@ its tolerances (3-sigma) can be set with
 The route of the net between the two pads is followed along its tracks and
 vias and turned into S-parameters (50 ohm reference). Checks, each optional:
 the largest insertion loss and the smallest return loss up to `f_max_hz`, and
-the delay. The route must be made of tracks; a net that is connected through
+the delay. A via is a short coaxial line between the layers the route uses
+(anti-pad assumed 0.2 mm larger than the via pad all round); the rest of its
+barrel is an open stub, and the quarter-wave resonance of the longest stub must
+stay above `min_stub_resonance_hz` (default three times `f_max_hz`). The route must be made of tracks; a net that is connected through
 a copper pour is refused.
 
 ## `pdn`

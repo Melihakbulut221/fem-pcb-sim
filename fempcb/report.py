@@ -237,7 +237,9 @@ def html_report(result, figs=None):
         p.append(f"<p class=mute>{r.length * 1e3:.1f} mm in {len(r.sections)} pieces, {vias} vias"
                  + (f", {bare * 1e3:.1f} mm without a reference plane" if bare else "")
                  + ". Each piece is a transmission line with the cross-section it has on the board; "
-                   "vias are a series inductance.</p>")
+                   "a via is a coaxial line with the unused rest of its barrel as an open stub."
+                 + (f" Longest stub {r.worst_stub.length * 1e3:.2f} mm, quarter-wave resonance "
+                    f"{r.worst_stub.resonance / 1e9:.1f} GHz." if r.stubs else "") + "</p>")
         if f"chan_{k}" in figs:
             p.append(_img(figs[f"chan_{k}"], "insertion and return loss"))
         p.append("</div>")
