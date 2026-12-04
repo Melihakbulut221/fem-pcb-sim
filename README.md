@@ -330,6 +330,15 @@ repository yet.
 - With a source `r_series`, the drop is counted from the source pad, after that
   resistance.
 - Conductors are rectangles; the etch angle is not modelled.
+- The warm-up curve is stepped with backward Euler: at the default 100 steps
+  the time to 90 % reads about 5 % long. `thermal.transient_steps` refines it.
+- Two parts with `theta_jc` whose outlines overlap each cool over their full
+  outline, so the shared area convects twice.
+- A cooled edge is exact to within one raster pitch of its length.
+- `fempcb compare` compares results only: it does not notice that the inputs
+  (ambient, currents) changed between the two runs, or that they are different boards.
+- The impedance map colours a pair by the impedance of each track alone; the
+  differential value is in the table.
 
 ## Status
 
