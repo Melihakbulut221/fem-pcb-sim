@@ -6,6 +6,7 @@ import base64
 import datetime
 import html
 import json
+import os
 from xml.sax.saxutils import escape, quoteattr
 
 import numpy as np
@@ -107,6 +108,44 @@ def figures(result):
     return out
 
 
+def _inputs(result):
+    """What the run was told: limits, loads and cooling, so a report can be read on its own."""
+    from .project import DEFAULT_LIMITS
+    proj = result.project or {}
+    lim = dict(DEFAULT_LIMITS)
+    lim.update(proj.get("limits") or {})
+    given = set(proj.get("limits") or {})
+    p = ["<h2>Inputs of this run</h2><div class=card>"]
+    if proj.get("_file"):
+        p.append(f"<p class=mute>Project file {_e(os.path.basename(str(proj['_file'])))}.</p>")
+    p.append("<h3>Limits</h3><table><tr><th>limit</th><th class=n>value</th><th>from</th></tr>")
+    for k, v in lim.items():
+        if v is not None:
+            p.append(f"<tr><td>{_e(k)}</td><td class=n>{_e(v)}</td>"
+                     f"<td class=mute>{'project' if k in given else 'default'}</td></tr>")
+    p.append("</table>")
+    rails = [r for r in proj.get("rails") or [] if isinstance(r, dict)]
+    if rails:
+        p.append("<h3>Rails</h3><table><tr><th>net</th><th>sources</th><th>loads</th></tr>")
+        for r in rails:
+            src = ", ".join(f"{s.get('pads')} {s.get('voltage', 0):g} V" for s in r.get("sources") or [])
+            snk = ", ".join(f"{s.get('pads')} {s.get('current', 0):g} A" for s in r.get("sinks") or [])
+            p.append(f"<tr><td>{_e(r.get('net'))}</td><td>{_e(src)}</td><td>{_e(snk)}</td></tr>")
+        p.append("</table>")
+    tp = proj.get("thermal")
+    if isinstance(tp, dict):
+        air = (f"air at {tp['airflow_m_s']:g} m/s" if tp.get("airflow_m_s") else
+               f"convection {tp.get('h_top', 10.0):g} W/m²K on top and {tp.get('h_bot', 10.0):g} W/m²K underneath")
+        parts = ", ".join(f"{c.get('ref')} {c.get('power_w', 0):g} W" for c in tp.get("components") or [])
+        p.append(f"<h3>Cooling</h3><p class=mute>Ambient {tp.get('ambient_c', 25.0):g} °C, {_e(air)}, "
+                 f"emissivity {tp.get('emissivity', 0.9):g}"
+                 + (f", {len(tp['edge_sinks'])} cooled edges" if tp.get("edge_sinks") else "")
+                 + (f", {len(tp['mounts'])} mounts" if tp.get("mounts") else "")
+                 + (f". Dissipation: {_e(parts)}" if parts else "") + ".</p>")
+    p.append("</div>")
+    return "".join(p)
+
+
 def html_report(result, figs=None):
     """The whole run as one HTML page with embedded figures."""
     from . import __version__
@@ -116,6 +155,8 @@ def html_report(result, figs=None):
     x0, y0, x1, y1 = lay.bbox
     n_fail = len(result.failed)
     n_warn = sum(c.status == "warn" for c in result.checks)
+    n_pass = sum(c.status == "pass" for c in result.checks)
+    n_info = sum(c.status == "info" for c in result.checks)
     verdict = "pass" if result.passed else "fail"
     p = [f"<!doctype html><html lang=en><head><meta charset=utf-8>"
          f"<meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -124,9 +165,10 @@ def html_report(result, figs=None):
          f"<div class=sub>{_e(result.board_file.replace(chr(92), '/').split('/')[-1])} · "
          f"{datetime.datetime.now():%Y-%m-%d %H:%M} · fempcb {__version__}</div>",
          f'<div class="card verdict"><span class="big {verdict}">{verdict.upper()}</span><div class=tiles>'
-         f"<div class=tile><b>{len(result.checks) - n_fail - n_warn}</b><span>checks passed or informative</span></div>"
+         f"<div class=tile><b>{n_pass}</b><span>limits met</span></div>"
          f"<div class=tile><b>{n_fail}</b><span>failed</span></div>"
          f"<div class=tile><b>{n_warn}</b><span>could not be evaluated</span></div>"
+         f"<div class=tile><b>{n_info}</b><span>values without a limit</span></div>"
          f"<div class=tile><b>{(x1 - x0) * 1e3:.1f} × {(y1 - y0) * 1e3:.1f} mm</b><span>board</span></div>"
          f"<div class=tile><b>{len(lay.copper_layers)}</b><span>copper layers</span></div>"
          f"<div class=tile><b>{len(lay.nets)}</b><span>nets</span></div></div></div>"]
@@ -232,9 +274,9 @@ def html_report(result, figs=None):
         rows = [(port, f, z) for port in r.z for f, z in r.resonances(port)[:6]]
         if rows:
             p.append("<h3>Anti-resonances</h3><table><tr><th>port</th><th class=n>frequency (MHz)</th>"
-                     "<th class=n>|Z| (mΩ)</th></tr>")
+                     "<th class=n>|Z| (Ω)</th></tr>")
             for port, f, z in rows:
-                p.append(f"<tr><td>{_e(port)}</td><td class=n>{f / 1e6:.3f}</td><td class=n>{z * 1e3:.1f}</td></tr>")
+                p.append(f"<tr><td>{_e(port)}</td><td class=n>{f / 1e6:.1f}</td><td class=n>{z:.3g}</td></tr>")
             p.append("</table>")
         if r.decaps:
             p.append("<h3>Capacitors in the model</h3><table><tr><th>part</th><th class=n>C</th>"
@@ -376,6 +418,7 @@ def html_report(result, figs=None):
         p.append(_img(figs["layers"], "copper layers"))
     p.append("</div>")
 
+    p.append(_inputs(result))
     if result.warnings:
         seen = list(dict.fromkeys(result.warnings))
         p.append("<h2>Warnings</h2><div class=card><ul>" + "".join(f"<li>{_e(w)}</li>" for w in seen)

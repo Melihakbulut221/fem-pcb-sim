@@ -12,11 +12,18 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.10.7-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.7-py3-none-any.whl matplotlib` |
+| `fempcb-0.10.8-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.8-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
+
+**New in 0.10.8**
+
+- The HTML report ends with the inputs of the run: the project file, every limit and whether it is the default, the sources and loads of each rail, ambient, convection and the dissipation of each part
+- The tiles at the top count limits met, failures, checks that could not be evaluated and values without a limit, the same way as the terminal
+- Current-density maps: the colour scale ends where 99.5 % of the copper lies below and names the peak in the title, so one crowded corner no longer turns the rest of the layer black
+- Anti-resonances of a plane are listed in ohm
 
 **New in 0.10.7**
 

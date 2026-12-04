@@ -1798,3 +1798,14 @@ def test_compare_follows_a_worst_load_that_moved():
     assert "drop at U3 -> at U2: 0.16 -> 0.21 %" in text and "K)" in text
     text, worse = compare_results(run("U3", 0.16), run("U2", 2.5, "fail"))
     assert worse == 1 and "WORSE" in text and "new" not in text
+
+
+def test_html_report_states_its_inputs(tmp_path):
+    from fempcb.project import run_project
+    from fempcb.report import html_report
+    res = run_project(os.path.join(os.path.dirname(__file__), "..", "examples", "demo", "demo.fempcb.json"))
+    page = html_report(res, figs={})
+    assert "Inputs of this run" in page and "demo.fempcb.json" in page
+    assert "board_temp_c" in page and "Ambient" in page and "limits met" in page
+    n_pass = sum(c.status == "pass" for c in res.checks)
+    assert f"<b>{n_pass}</b><span>limits met" in page

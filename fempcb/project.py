@@ -250,6 +250,7 @@ def load_project(path):
     with open(path) as fh:
         proj = json.load(fh)
     proj.setdefault("_dir", os.path.dirname(os.path.abspath(path)))
+    proj.setdefault("_file", os.path.basename(str(path)))
     return proj
 
 

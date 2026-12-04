@@ -120,6 +120,9 @@ def fig_dc(result, layout, refs=()):
     ext = np.array(result.grid.extent) * 1e3
     vmax = max(float(np.nanmax(result.v_max - result.voltage[l])) for l in layers) * 1e3
     jmax = result.j_max * 1e-6
+    # the scale ends where 99.5 % of the copper lies below: one crowded corner does not blacken the rest
+    js = np.concatenate([result.j_smooth(l)[~np.isnan(result.j_smooth(l))].ravel() for l in layers] or [np.zeros(1)])
+    jtop = min(jmax, max(float(np.percentile(js, 99.5)) * 1e-6, 0.25 * jmax)) if len(js) else jmax
     for k, name in enumerate(layers):
         ax = axes[0, k]
         im = ax.imshow((result.v_max - result.voltage[name]).T * 1e3, origin="lower", extent=ext,
@@ -128,15 +131,16 @@ def fig_dc(result, layout, refs=()):
         ax.set_title(f"{result.net} on {name}: voltage drop", fontsize=10)
         _decorate(ax, layout, refs)
         ax = axes[1, k]
-        im = ax.imshow(result.j_smooth(name).T * 1e-6, origin="lower", extent=ext, cmap="magma",
-                       vmin=0, vmax=jmax or 1e-9)
-        plt.colorbar(im, ax=ax, label="current density (A/mm2)", shrink=0.75)
+        im = ax.imshow(result.j_smooth(name).T * 1e-6, origin="lower", extent=ext, cmap="turbo",
+                       vmin=0, vmax=jtop or 1e-9)
+        plt.colorbar(im, ax=ax, label="current density (A/mm2)", shrink=0.75,
+                     extend="max" if jtop < jmax else "neither")
         hot = [v for v in result.vias[:15] if v.current > 0.5 * result.via_max]
         if hot:
             ax.scatter([v.x * 1e3 for v in hot], [v.y * 1e3 for v in hot], s=14, facecolors="none",
                        edgecolors="cyan", linewidths=0.7, label="busiest vias")
             ax.legend(fontsize=7, loc="upper right")
-        ax.set_title(f"{name}: current density", fontsize=10)
+        ax.set_title(f"{name}: current density (peak {jmax:.3g} A/mm2)", fontsize=10)
         _decorate(ax, layout, refs)
     fig.tight_layout()
     return _png(fig)
