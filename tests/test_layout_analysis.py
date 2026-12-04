@@ -1782,3 +1782,19 @@ def test_reports_say_which_way_a_limit_goes():
     assert "under the minimum 99 %" in xml and "exceeds" not in xml
     head = res.summary().splitlines()[0]
     assert "1 of 2 limits met" in head and "1 values without a limit" in head
+
+
+def test_compare_follows_a_worst_load_that_moved():
+    from fempcb.report import compare_results
+
+    def run(sink, value, status="pass"):
+        return {"name": "b", "checks": [
+            {"group": "rail +3V3", "name": f"drop at {sink}", "value": value, "limit": 2.0, "unit": "%",
+             "status": status},
+            {"group": "thermal", "name": "hottest point of the board", "value": 60.0 + 100 * value, "limit": 105.0,
+             "unit": "C", "status": "pass"}]}
+    text, worse = compare_results(run("U3", 0.16), run("U2", 0.21))
+    assert worse == 0 and "gone" not in text and "new" not in text
+    assert "drop at U3 -> at U2: 0.16 -> 0.21 %" in text and "K)" in text
+    text, worse = compare_results(run("U3", 0.16), run("U2", 2.5, "fail"))
+    assert worse == 1 and "WORSE" in text and "new" not in text

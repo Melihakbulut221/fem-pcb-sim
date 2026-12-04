@@ -445,9 +445,22 @@ def compare_results(old, new, threshold=0.02):
     a = {(c["group"], c["name"]): c for c in old["checks"]}
     b = {(c["group"], c["name"]): c for c in new["checks"]}
     lines, worse, better = [], 0, 0
-    for key in list(a) + [k for k in b if k not in a]:
-        ca, cb = a.get(key), b.get(key)
+
+    def stem(key):          # "drop at U3" and "drop at U2" are one check whose worst place moved
+        return (key[0], key[1].rsplit(" at ", 1)[0]) if key[0].startswith("rail ") and " at " in key[1] else None
+    lone_a = [k for k in a if k not in b and stem(k)]
+    lone_b = [k for k in b if k not in a and stem(k)]
+    moved_to = {}
+    for k in lone_a:
+        same = [q for q in lone_b if stem(q) == stem(k)]
+        if len(same) == 1 and sum(stem(q) == stem(k) for q in lone_a) == 1:
+            moved_to[k] = same[0]
+    taken = set(moved_to.values())
+    for key in list(a) + [k for k in b if k not in a and k not in taken]:
+        ca, cb = a.get(key), b.get(moved_to.get(key, key))
         label = f"{key[0]}: {key[1]}"
+        if key in moved_to:
+            label += " -> at " + moved_to[key][1].rsplit(" at ", 1)[1]
         if cb is None:
             lines.append(f"  gone     {label}")
             continue
@@ -471,8 +484,11 @@ def compare_results(old, new, threshold=0.02):
             was = "n/a" if va is None else f"{va:.4g}"
             lines.append(f"  {tag} {label}: {was} -> {val} [{ca['status']} -> {cb['status']}]")
         elif moved:
-            lines.append(f"  moved    {label}: {va:.4g} -> {val} ({100 * (vb - va) / abs(va):+.1f} %)" if va
-                         else f"  moved    {label}: {va:.4g} -> {val}")
+            if cb["unit"] == "C" or not va:              # a percentage of a temperature says nothing
+                lines.append(f"  moved    {label}: {va:.4g} -> {val}"
+                             + (f" ({vb - va:+.1f} K)" if cb["unit"] == "C" else ""))
+            else:
+                lines.append(f"  moved    {label}: {va:.4g} -> {val} ({100 * (vb - va) / abs(va):+.1f} %)")
     head = (f"{old.get('name', 'old')} -> {new.get('name', 'new')}: {worse} regressions, {better} fixed, "
             f"{len(lines)} differences in {len(b)} checks")
     return "\n".join([head] + lines), worse

@@ -125,7 +125,9 @@ class ProjectResult:
 
     def to_dict(self):
         lay = self.layout
-        d = {"name": self.name, "board": self.board_file, "passed": self.passed,
+        from . import __version__
+        d = {"name": self.name, "board": self.board_file, "passed": self.passed, "fempcb_version": __version__,
+             "date": time.strftime("%Y-%m-%d %H:%M"),
              "checks": [c.as_dict() for c in self.checks], "warnings": list(self.warnings),
              "timings_s": {k: round(v, 3) for k, v in self.timings.items()},
              "layout": {"copper_layers": lay.copper_layers, "thickness_mm": lay.thickness / MM,
@@ -526,7 +528,7 @@ def run_project(proj, layout=None, progress=None):
             res.checks[-1].detail += (f"; the copper there needs at least {need:.1f}x the cross-section "
                                       "(wider, thicker, or a parallel layer; more where the current "
                                       "crowds into a via, a pad or the mouth of a neck)")
-        if r.vias:
+        if r.vias and r.via_max > 1e-6 * max(sum(r.sink_current.values()), 1e-9):   # not numerical dust
             v = r.vias[0]
             st = _check(res.checks, g, "via current", r.via_max, lim["via_current_a"], "A",
                         f"{v.kind} at ({v.x / MM:.1f}, {ys * v.y / MM:.1f}) mm, drill {v.drill / MM:.2f} mm")
