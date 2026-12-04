@@ -120,6 +120,10 @@ def _layout_parsers(sub):
     p.add_argument("--width", type=float, help="analyse this width in mm instead of solving for it")
     p.add_argument("--tolerance", action="store_true", help="also give the manufacturing spread")
     p.add_argument("--tol-percent", type=float, default=10.0, help="impedance tolerance for the yield")
+    p = sub.add_parser("compare", help="compare two JSON results, e.g. two revisions of a board")
+    p.add_argument("old")
+    p.add_argument("new")
+    p.add_argument("--threshold", type=float, default=2.0, help="report values that moved more than this, percent")
     p = sub.add_parser("demo", help="copy the demo board and its project into a folder")
     p.add_argument("folder", nargs="?", default=".")
     p = sub.add_parser("gui", help="open the browser interface")
@@ -292,6 +296,17 @@ def _cmd_synth(a):
     return 0
 
 
+def _cmd_compare(a):
+    from .report import compare_results
+    with open(a.old) as fh:
+        old = json.load(fh)
+    with open(a.new) as fh:
+        new = json.load(fh)
+    text, worse = compare_results(old, new, a.threshold / 100.0)
+    print(text)
+    return 1 if worse else 0
+
+
 def _cmd_demo(a):
     import shutil
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -310,7 +325,7 @@ def _cmd_gui(a):
 
 _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
                 "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz,
-                "synth": _cmd_synth, "demo": _cmd_demo}
+                "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare}
 
 
 def main(argv=None):

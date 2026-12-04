@@ -311,3 +311,47 @@ def write_reports(result, html_path=None, json_path=None, junit_path=None):
             fh.write(junit_xml(result))
         done.append(junit_path)
     return done
+
+
+def compare_results(old, new, threshold=0.02):
+    """Compare two result dictionaries (the ``--json`` output of two runs,
+    e.g. two revisions of a board).
+
+    Returns ``(text, regressions)``: a line per check whose status changed or
+    whose value moved by more than ``threshold`` (relative), and the number
+    of checks that went from passing to failing or appeared as failures.
+    """
+    a = {(c["group"], c["name"]): c for c in old["checks"]}
+    b = {(c["group"], c["name"]): c for c in new["checks"]}
+    lines, worse, better = [], 0, 0
+    for key in list(a) + [k for k in b if k not in a]:
+        ca, cb = a.get(key), b.get(key)
+        label = f"{key[0]}: {key[1]}"
+        if cb is None:
+            lines.append(f"  gone     {label}")
+            continue
+        val = "n/a" if cb["value"] is None else f"{cb['value']:.4g} {cb['unit']}"
+        if ca is None:
+            lines.append(f"  new      {label}: {val} [{cb['status']}]")
+            worse += cb["status"] == "fail"
+            continue
+        va, vb = ca["value"], cb["value"]
+        moved = (va is not None and vb is not None
+                 and abs(vb - va) > threshold * max(abs(va), abs(vb), 1e-30))
+        if ca["status"] != cb["status"]:
+            if cb["status"] == "fail":
+                worse += 1
+                tag = "WORSE   "
+            elif ca["status"] == "fail":
+                better += 1
+                tag = "fixed   "
+            else:
+                tag = "changed "
+            was = "n/a" if va is None else f"{va:.4g}"
+            lines.append(f"  {tag} {label}: {was} -> {val} [{ca['status']} -> {cb['status']}]")
+        elif moved:
+            lines.append(f"  moved    {label}: {va:.4g} -> {val} ({100 * (vb - va) / abs(va):+.1f} %)" if va
+                         else f"  moved    {label}: {va:.4g} -> {val}")
+    head = (f"{old.get('name', 'old')} -> {new.get('name', 'new')}: {worse} regressions, {better} fixed, "
+            f"{len(lines)} differences in {len(b)} checks")
+    return "\n".join([head] + lines), worse

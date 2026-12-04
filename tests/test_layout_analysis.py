@@ -81,6 +81,19 @@ def test_hyp_round_trip(demo, tmp_path):
     assert [round(l.eps_r, 2) for l in back.stackup if l.kind == "dielectric"] == [4.1, 4.5, 4.1]
 
 
+def test_net_names_with_brackets_survive(tmp_path):
+    lay = strip_board(20.0, 4.0)
+    odd = "unconnected-(U1-FLT-Pad6)"
+    lay.tracks.append(Track("F.Cu", odd, 1 * MM, 6 * MM, 9 * MM, 6 * MM, 0.2e-3))
+    lay.tracks.append(Track("F.Cu", "", 1 * MM, 8 * MM, 9 * MM, 8 * MM, 0.2e-3))          # copper with no net
+    for name in ("b.hyp", "b.PcbDoc"):
+        path = str(tmp_path / name)
+        write_layout(lay, path)
+        back = read_layout(path)
+        assert sorted(back.nets) == sorted([odd, "V"]), name
+        assert len(back.tracks) == 2
+
+
 def test_altium_binary_round_trip(demo, tmp_path):
     path = str(tmp_path / "demo.PcbDoc")
     write_layout(demo, path)
@@ -411,6 +424,25 @@ def test_cli_run_exit_code_and_outputs(tmp_path):
     proj["limits"].update(current_density_a_mm2=100.0, via_current_a=5.0)
     (tmp_path / "p.json").write_text(json.dumps(proj))
     assert main(["run", str(tmp_path / "p.json"), "--no-report"]) == 0
+
+
+def test_cli_compare_revisions(tmp_path, capsys):
+    main(["demo", str(tmp_path)])
+    proj = json.loads((tmp_path / "demo.fempcb.json").read_text())
+    for key in ("pdn", "impedance", "thermal"):
+        proj.pop(key)
+    proj["rails"] = proj["rails"][:1]
+    (tmp_path / "a.json").write_text(json.dumps(proj))
+    main(["run", str(tmp_path / "a.json"), "--no-report", "--json", str(tmp_path / "ra.json")])
+    proj["rails"][0]["sinks"][0]["current"] = 0.4               # revision B draws less
+    (tmp_path / "b.json").write_text(json.dumps(proj))
+    main(["run", str(tmp_path / "b.json"), "--no-report", "--json", str(tmp_path / "rb.json")])
+    capsys.readouterr()
+    assert main(["compare", str(tmp_path / "ra.json"), str(tmp_path / "rb.json")]) == 0
+    out = capsys.readouterr().out
+    assert "fixed" in out and "0 regressions" in out
+    assert main(["compare", str(tmp_path / "rb.json"), str(tmp_path / "ra.json")]) == 1
+    assert "WORSE" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------- GUI

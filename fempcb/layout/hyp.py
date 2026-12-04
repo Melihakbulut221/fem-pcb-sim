@@ -25,23 +25,38 @@ def _params(text):
 
 
 def _blocks(text):
-    """Parse into nested (header, records, children) blocks."""
+    """Parse into nested (header, records, children) blocks.  Brackets inside
+    double quotes (net names such as ``"unconnected-(U1-Pad6)"``) are text."""
     pos, n = 0, len(text)
+
+    def scan(stops):
+        """Advance to the next character of ``stops`` outside quotes."""
+        nonlocal pos
+        quoted = False
+        while pos < n:
+            c = text[pos]
+            if c == '"':
+                quoted = not quoted
+            elif c == "\n":
+                quoted = False                 # a quote never spans lines
+            elif not quoted and c in stops:
+                return
+            pos += 1
 
     def block():
         nonlocal pos
         start = pos
-        while pos < n and text[pos] not in "({}":
-            pos += 1
+        scan("({}")
         header = text[start:pos].strip()
         records, children = [], []
         while pos < n:
             c = text[pos]
             if c == "(":
-                end = text.find(")", pos)
-                # parentheses inside quotes are rare; accept the simple scan
-                records.append(text[pos + 1:end].strip())
-                pos = end + 1
+                pos += 1
+                start = pos
+                scan(")")
+                records.append(text[start:pos].strip())
+                pos += 1
             elif c == "{":
                 pos += 1
                 children.append(block())
@@ -162,6 +177,8 @@ def read_hyp(path):
         if header.split("=", 1)[0].strip().upper() != "NET":
             continue
         net = header.split("=", 1)[1].strip().strip('"')
+        if net == "NoNet":
+            net = ""
         for r in records:
             kind, p = r.split(None, 1)[0].upper(), _params(r)
             if kind == "SEG" and p.get("L") in copper:
