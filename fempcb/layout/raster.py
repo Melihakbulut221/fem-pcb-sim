@@ -93,22 +93,45 @@ class Grid:
         sub = fill[i0:i0 + mask.shape[0], j0:j0 + mask.shape[1]]
         np.maximum(sub, np.where(mask, value, 0.0), out=sub)
 
+    def polygon_cover(self, pts, ss=None):
+        """Fraction of each cell covered by a polygon, by sampling ``ss`` x
+        ``ss`` points per cell; returns (i0, j0, cover) or None."""
+        pts = np.asarray(pts, dtype=float)
+        if ss is None:                       # fewer samples for shapes that span a huge window
+            span = (np.ptp(pts[:, 0]) / self.pitch + 2) * (np.ptp(pts[:, 1]) / self.pitch + 2)
+            ss = 3 if span < 1.5e6 else 2
+        fine = Grid(self.x0, self.y0, self.pitch / ss, self.nx * ss, self.ny * ss)
+        res = fine.polygon_mask(pts)
+        if res is None:
+            return None
+        a0, b0, m = res
+        i0, j0 = a0 // ss, b0 // ss
+        i1, j1 = -(-(a0 + m.shape[0]) // ss), -(-(b0 + m.shape[1]) // ss)
+        big = np.zeros(((i1 - i0) * ss, (j1 - j0) * ss), dtype=np.float32)
+        big[a0 - i0 * ss:a0 - i0 * ss + m.shape[0], b0 - j0 * ss:b0 - j0 * ss + m.shape[1]] = m
+        cover = big.reshape(i1 - i0, ss, j1 - j0, ss).mean(axis=(1, 3))
+        return i0, j0, cover
+
     def paint_polygon(self, fill, pts, value=1.0, holes=()):
-        res = self.polygon_mask(pts)
+        """Paint a polygon (minus its holes) by area coverage, so the
+        conductance of a narrow shape does not depend on the grid."""
+        res = self.polygon_cover(pts)
         if res is None:
             return
-        i0, j0, mask = res
+        i0, j0, cover = res
         for h in holes:
-            cut = self.polygon_mask(h)
+            cut = self.polygon_cover(h)
             if cut is None:
                 continue
             a0, b0, cm = cut
             # overlap of the hole window with the outline window
-            ia, ib = max(i0, a0), min(i0 + mask.shape[0], a0 + cm.shape[0])
-            ja, jb = max(j0, b0), min(j0 + mask.shape[1], b0 + cm.shape[1])
+            ia, ib = max(i0, a0), min(i0 + cover.shape[0], a0 + cm.shape[0])
+            ja, jb = max(j0, b0), min(j0 + cover.shape[1], b0 + cm.shape[1])
             if ib > ia and jb > ja:
-                mask[ia - i0:ib - i0, ja - j0:jb - j0] &= ~cm[ia - a0:ib - a0, ja - b0:jb - b0]
-        self._paint(fill, i0, j0, mask, value=value)
+                view = cover[ia - i0:ib - i0, ja - j0:jb - j0]
+                np.clip(view - cm[ia - a0:ib - a0, ja - b0:jb - b0], 0.0, 1.0, out=view)
+        sub = fill[i0:i0 + cover.shape[0], j0:j0 + cover.shape[1]]
+        np.maximum(sub, value * cover[:sub.shape[0], :sub.shape[1]], out=sub)
 
     def paint_segment(self, fill, xa, ya, xb, yb, width):
         """Stadium (thick line), painted by area coverage.

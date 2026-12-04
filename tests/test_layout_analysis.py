@@ -178,6 +178,33 @@ def test_thin_track_resistance_does_not_depend_on_the_grid(angle, width):
     assert all(0.95 < r < 1.03 for r in ratios), ratios
 
 
+@pytest.mark.parametrize("angle", [0.0, 30.0, 45.0])
+def test_poured_strip_resistance_does_not_depend_on_the_grid(angle):
+    width, length = 1.0, 20.0
+    c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+
+    def at(u, v):
+        return ((5.07 + u * c - v * s) * MM, (5.07 + u * s + v * c) * MM)
+    for pitch in (0.1e-3, 0.15e-3, 0.25e-3):
+        lay = Layout("t")
+        lay.stackup = [StackLayer("F.Cu", "copper", 35e-6)]
+        lay.outline = [rect(0, 0, 30, 30)]
+        lay.polygons.append(Polygon("F.Cu", "V", np.array([at(-2, -width / 2), at(length + 2, -width / 2),
+                                                          at(length + 2, width / 2), at(-2, width / 2)])))
+        for ref, u in (("A", 0.0), ("B", length)):
+            x, y = at(u, 0.0)
+            p = Pad("V", ("F.Cu",), x, y, "rect", 0.3 * MM, width * MM, angle, 0.0, ref, "1")
+            comp = Component(ref, "", "", x, y)
+            comp.pads.append(p)
+            lay.pads.append(p)
+            lay.components[ref] = comp
+        an = DCAnalysis(lay, "V", pitch=pitch)
+        an.add_source("A", 1.0).add_sink("B", 1.0)
+        drop = 1.0 - an.solve().sink_voltage["B"][0]
+        ratio = drop / (RHO * (length - 0.3) * MM / (width * MM * 35e-6))
+        assert 0.96 < ratio < 1.04, (pitch, ratio)
+
+
 def test_via_carries_the_current_between_layers():
     lay = strip_board(20.0, 4.0)
     lay.polygons[0] = Polygon("F.Cu", "V", rect(0, -2, 9, 2))            # top half

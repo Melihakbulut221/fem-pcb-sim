@@ -62,9 +62,9 @@ report finds them:
 ```text
 fempcb demo board: FAIL (15 of 21 checks pass)
   rail +3V3
-    [PASS] voltage drop at U3: 0.1751 % (limit 3 %) - 5.8 mV of 3.3 V
-    [FAIL] current density: 25.69 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.7x the copper cross-section
-    [FAIL] via current: 1.195 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 2 barrels over the limit, add about 1 vias beside them
+    [PASS] voltage drop at U3: 0.1722 % (limit 3 %) - 5.7 mV of 3.3 V
+    [FAIL] current density: 25.41 A/mm2 (limit 15 A/mm2) - on F.Cu at (19.6, 31.9) mm; the neck needs about 1.7x the copper cross-section
+    [FAIL] via current: 1.172 A (limit 1 A) - via at (20.0, 32.0) mm, drill 0.30 mm; 2 barrels over the limit, add about 1 vias beside them
   thermal
     [PASS] hottest point of the board: 86.1 C (limit 100 C) - ambient 40 C
     [PASS] junction of U2: 93.4 C (limit 105 C) - 1.2 W, board under it 84.2 C
@@ -213,7 +213,7 @@ position.
 
 ## Validation
 
-`pytest` runs 77 tests. Those with a closed-form reference:
+`pytest` runs 80 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -222,6 +222,7 @@ position.
 | Parallel-plate line: C, L, skin-effect R | exact | 1e-9 |
 | Copper strip between two pads, from a layout | ρ L / (W t) | better than 3 % at 0.25 mm pitch |
 | 0.2 and 0.5 mm tracks at 0°, 30°, 45°, two grid pitches | ρ L / (W t) | 5 % |
+| 1 mm wide poured strip at 0°, 30°, 45°, three grid pitches | ρ L / (W t) | 4 % |
 | KiCad 7 file, the same in KiCad 10 syntax, and its IPC-2581 export by KiCad | same nets, pads, stackup; DC drop of a routed track with a via against ρ L / (W t) | 6 % |
 | Two layers joined by two vias | current shared equally, total conserved | 2 % |
 | Board with one heat source | energy balance; mean rise = P / (h A) | 1e-6; 15 % |
@@ -239,9 +240,10 @@ repository yet.
 
 ## Limits
 
-- The board is rasterised (default about 0.15 to 0.5 mm). Tracks are painted
-  by area coverage, so a track narrower than a cell keeps its resistance at
-  any angle, but two such tracks of one net closer than a cell merge. Current
+- The board is rasterised (default about 0.15 to 0.5 mm). Tracks and pours
+  are painted by area coverage, so a track narrower than a cell keeps its
+  resistance at any angle, but two such tracks of one net closer than a cell
+  merge, and a neck narrower than about three cells can be 10 % off. Current
   crowding at a sharp corner is averaged over 1 mm for the density check.
 - DC drop is per net. Return current in ground is a second run with the
   ground net.
