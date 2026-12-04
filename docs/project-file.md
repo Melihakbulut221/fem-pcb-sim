@@ -310,6 +310,16 @@ or the spacing of the planes is then the limit, not the capacitance.
 | `--json x.json` | every number, including the |Z| curve and the busiest vias |
 | `--junit x.xml` | one test case per check, for CI dashboards |
 
+The JSON holds `checks` (each with `group`, `name`, `value`, `limit`, `unit`,
+`status` of pass / fail / warn / info, `detail`, and `bound`: `"max"` when
+the value may not go over the limit, `"min"` when it may not go under it),
+`warnings`, `fempcb_version`, `date`, and `inputs`, a short digest of what the
+run was told (board file, limits, load current of each rail, ambient,
+dissipation). The sections of the report follow under `rails`, `thermal`
+(with `board_as_block`: the board's conductivity in the plane and through
+it and the copper coverage of each layer), `impedance`, `plane_impedance`
+and `tolerance`.
+
 Exit code: 0 all checks pass, 1 a check failed, 2 the input was wrong. The
 single commands `match`, `retvia` and `clearance` follow the same rule when
 they are given a limit; a run on a board file instead of a project writes

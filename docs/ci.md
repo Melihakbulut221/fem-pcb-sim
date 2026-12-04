@@ -53,7 +53,11 @@ fempcb run board.fempcb.json --set rails.0.sinks.0.current=3.5 --junit peak.xml
 
 `fempcb compare old.json new.json` reads two JSON results (`--json`) and
 prints what changed between them: checks that started or stopped failing and
-the values that moved.
+the values that moved. A worst-load check is followed when the worst load
+moves to another part, and inputs that differ between the two runs (limits,
+load currents, ambient, dissipation, the board file) are named first, so a
+hotter ambient is not read as a worse board. Exit code 1 means a check went
+from passing to failing.
 
 ## With pip instead of the program
 
