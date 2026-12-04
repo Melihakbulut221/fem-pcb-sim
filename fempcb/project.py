@@ -1,0 +1,399 @@
+"""Project files: one JSON that names a board, its rails, heat sources and
+impedance targets, and one call that runs every analysis and checks the
+results against limits.
+
+Minimal project::
+
+    {
+      "board": "my_board.kicad_pcb",
+      "rails": [
+        {"net": "+3V3",
+         "sources": [{"pads": "U3.2", "voltage": 3.3}],
+         "sinks":   [{"pads": "U1", "current": 1.2}]}
+      ]
+    }
+
+Everything else is optional; see :data:`DEFAULT_LIMITS` and
+``fempcb init`` for a commented starting point.  Lengths are millimetres,
+temperatures degrees Celsius.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .boardthermal import ThermalAnalysis, forced_convection_h, solve_board_electrothermal
+from .layout import read_layout
+from .pdn import DCAnalysis
+from .zscan import ImpedanceScan
+
+MM = 1e-3
+
+#: Limits applied when the project does not give its own.  The first three
+#: are the usual first-pass numbers quoted for DC-drop sign-off.
+DEFAULT_LIMITS = {
+    "drop_percent": 5.0,            # worst sink voltage drop, % of the source
+    "drop_mv": None,                # same in millivolts (optional)
+    "current_density_a_mm2": 15.0,  # copper current density, 1 mm average
+    "via_current_a": 1.0,           # current in a single via barrel
+    "board_temp_c": 110.0,          # hottest spot of the laminate
+    "junction_temp_c": 125.0,       # components without their own limit
+    "impedance_tolerance_percent": 10.0,
+    "max_unreferenced_mm": 2.0,     # track length without a plane, per net
+    "max_plane_gap_mm": 0.0,        # track length over a split, per net
+}
+
+_POWER_NAME = re.compile(r"^(\+?\d+V\d*|\+\d.*|V(CC|DD|IN|OUT|BUS|BAT|SYS|M|S)\w*|VREF\w*|PWR\w*|.*_PWR|P\d+V\d*)$",
+                         re.I)
+_GROUND_NAME = re.compile(r"^(GND\w*|AGND|DGND|PGND|VSS\w*|EARTH|CHASSIS|0V)$", re.I)
+
+
+@dataclass
+class Check:
+    group: str          # "rail VIN", "thermal", "impedance"
+    name: str
+    value: float
+    limit: float
+    unit: str
+    status: str         # pass, fail, warn, info
+    detail: str = ""
+
+    def as_dict(self):
+        return {k: (None if isinstance(v, float) and not np.isfinite(v) else v)
+                for k, v in self.__dict__.items()}
+
+
+@dataclass
+class ProjectResult:
+    name: str
+    board_file: str
+    layout: object = field(repr=False)
+    project: dict = field(repr=False)
+    dc: dict = field(default_factory=dict, repr=False)       # net -> DCNetResult
+    thermal: object = field(default=None, repr=False)
+    zscan: object = field(default=None, repr=False)
+    checks: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    timings: dict = field(default_factory=dict)
+    iterations: int = 0
+
+    @property
+    def failed(self):
+        return [c for c in self.checks if c.status == "fail"]
+
+    @property
+    def passed(self):
+        return not self.failed
+
+    def summary(self):
+        out = [f"{self.name}: {'PASS' if self.passed else 'FAIL'} "
+               f"({len(self.checks) - len(self.failed)} of {len(self.checks)} checks pass)"]
+        group = None
+        for c in self.checks:
+            if c.group != group:
+                group = c.group
+                out.append(f"  {group}")
+            lim = "" if c.limit is None else f" (limit {c.limit:g} {c.unit})"
+            val = "n/a" if c.value is None or not np.isfinite(c.value) else f"{c.value:.4g} {c.unit}"
+            out.append(f"    [{c.status.upper():4}] {c.name}: {val}{lim}"
+                       + (f" - {c.detail}" if c.detail else ""))
+        out += [f"  warning: {w}" for w in self.warnings]
+        return "\n".join(out)
+
+    def to_dict(self):
+        lay = self.layout
+        d = {"name": self.name, "board": self.board_file, "passed": self.passed,
+             "checks": [c.as_dict() for c in self.checks], "warnings": list(self.warnings),
+             "timings_s": {k: round(v, 3) for k, v in self.timings.items()},
+             "layout": {"copper_layers": lay.copper_layers, "thickness_mm": lay.thickness / MM,
+                        "nets": len(lay.nets), "tracks": len(lay.tracks), "vias": len(lay.vias),
+                        "components": len(lay.components)},
+             "rails": {}, "thermal": None, "impedance": None}
+        for net, r in self.dc.items():
+            x = r.j_max_location()
+            d["rails"][net] = {
+                "source_voltage_v": r.source_voltage, "source_current_a": r.source_current,
+                "sinks": {k: {"current_a": r.sink_current[k], "voltage_mean_v": v[0],
+                              "voltage_min_v": v[1], "drop_mv": (r.v_max - v[1]) * 1e3}
+                          for k, v in r.sink_voltage.items()},
+                "copper_loss_w": r.power, "via_loss_w": r.power_vias,
+                "current_density_max_a_mm2": r.j_max * 1e-6,
+                "current_density_max_at": {"layer": x[1], "x_mm": float(x[2]) / MM, "y_mm": float(x[3]) / MM},
+                "via_current_max_a": r.via_max,
+                "busiest_vias": [{"x_mm": v.x / MM, "y_mm": v.y / MM, "current_a": v.current,
+                                  "drill_mm": v.drill / MM, "kind": v.kind, "name": v.name}
+                                 for v in r.vias[:10]],
+                "warnings": list(r.warnings)}
+        if self.thermal is not None:
+            t = self.thermal
+            d["thermal"] = {
+                "t_max_c": t.t_max, "t_min_c": t.t_min, "ambient_c": t.t_amb,
+                "power_in_w": t.power_in, "power_convected_w": t.power_convected,
+                "power_radiated_w": t.power_radiated, "power_to_chassis_w": t.power_to_sinks,
+                "electrothermal_iterations": self.iterations,
+                "components": [{"ref": c.ref, "power_w": c.power, "board_c": c.board, "case_c": c.case,
+                                "junction_c": c.junction, "limit_c": c.limit} for c in t.components],
+                "warnings": list(t.warnings)}
+        if self.zscan is not None:
+            def num(v):
+                return None if v is None or not np.isfinite(v) else float(v)
+            d["impedance"] = {
+                "cross_sections_solved": self.zscan.solved,
+                "nets": {n.net: {"length_mm": n.length / MM, "z0_min": num(n.z_min), "z0_max": num(n.z_max),
+                                 "z0_mean": num(n.z_mean), "z_diff": num(n.z_diff), "partner": n.partner,
+                                 "delay_ps": n.delay * 1e12, "unreferenced_mm": n.unreferenced / MM,
+                                 "plane_gap_mm": n.gap_length / MM, "layers": n.layers,
+                                 "widths_mm": [w / MM for w in n.widths]}
+                         for n in self.zscan.nets.values()}}
+        return d
+
+
+# ---------------------------------------------------------------------- run
+def load_project(path):
+    with open(path) as fh:
+        proj = json.load(fh)
+    proj.setdefault("_dir", os.path.dirname(os.path.abspath(path)))
+    return proj
+
+
+def _limits(proj, local=None):
+    lim = dict(DEFAULT_LIMITS)
+    lim.update(proj.get("limits") or {})
+    lim.update(local or {})
+    return lim
+
+
+def _check(checks, group, name, value, limit, unit, detail="", lower=False):
+    if limit is None:
+        status = "info"
+    elif value is None or not np.isfinite(value):
+        status = "warn"
+    else:
+        status = "pass" if (value >= limit if lower else value <= limit) else "fail"
+    checks.append(Check(group, name, None if value is None else float(value), limit, unit, status, detail))
+    return status
+
+
+def run_project(proj, layout=None, progress=None):
+    """Run every analysis of a project (a dict or the path of a JSON file)."""
+    if isinstance(proj, (str, os.PathLike)):
+        proj = load_project(proj)
+    say = progress or (lambda msg: None)
+    base = proj.get("_dir", ".")
+    board_file = proj["board"] if os.path.isabs(proj["board"]) else os.path.join(base, proj["board"])
+    t0 = time.time()
+    if layout is None:
+        say(f"reading {os.path.basename(board_file)}")
+        layout = read_layout(board_file)
+    res = ProjectResult(proj.get("name") or layout.name or os.path.basename(board_file),
+                        board_file, layout, proj)
+    res.warnings += list(layout.warnings)
+    res.timings["read"] = time.time() - t0
+    pitch = proj.get("pitch_mm")
+    pitch = pitch * MM if pitch else None
+
+    # ---- rails
+    t0 = time.time()
+    analyses = []
+    for rail in proj.get("rails") or []:
+        a = DCAnalysis(layout, rail["net"], pitch=pitch,
+                       plating=rail.get("plating_um", 25.0) * 1e-6,
+                       temperature=rail.get("copper_temp_c", proj.get("copper_temp_c", 20.0)))
+        for s in rail.get("sources") or []:
+            a.add_source(s["pads"], s["voltage"], s.get("r_series", 0.0), s.get("name"))
+        for s in rail.get("sinks") or []:
+            a.add_sink(s["pads"], s["current"], s.get("name"))
+        if not a.sources or not a.sinks:
+            raise ValueError(f"rail {rail['net']!r} needs at least one source and one sink")
+        analyses.append((rail, a))
+
+    # ---- thermal set-up
+    th = None
+    tp = proj.get("thermal")
+    if tp:
+        h_top = tp.get("h_top", 10.0)
+        h_bot = tp.get("h_bot", h_top)
+        if tp.get("airflow_m_s"):
+            x0, y0, x1, y1 = layout.bbox
+            h_top = h_bot = forced_convection_h(tp["airflow_m_s"], max(x1 - x0, 1e-3))
+        tpitch = tp.get("pitch_mm")
+        th = ThermalAnalysis(layout, pitch=tpitch * MM if tpitch else None, h_top=h_top, h_bot=h_bot,
+                             t_amb=tp.get("ambient_c", 25.0), emissivity=tp.get("emissivity", 0.9),
+                             k_dielectric=tp.get("k_dielectric", 0.3))
+        lim = _limits(proj)
+        for c in tp.get("components") or []:
+            th.set_power(c["ref"], c["power_w"], c.get("theta_jb"), c.get("theta_jc"),
+                         c.get("limit_c", lim["junction_temp_c"]))
+        for e in tp.get("edge_sinks") or []:
+            th.add_edge_sink(e["side"], e["temperature_c"], e.get("r_per_length", 0.0))
+        for m in tp.get("mounts") or []:
+            th.add_mount(m["x_mm"] * MM, m["y_mm"] * MM, m["temperature_c"],
+                         m.get("resistance", 1.0), m.get("radius_mm", 3.0) * MM)
+
+    couple = bool(th and analyses and (tp.get("couple_joule", True)))
+    if couple:
+        say("solving DC drop and temperature together")
+        dcs, rt, res.iterations = solve_board_electrothermal([a for _, a in analyses], th)
+        res.thermal = rt
+    else:
+        dcs = []
+        for rail, a in analyses:
+            say(f"solving DC drop of {rail['net']}")
+            dcs.append(a.solve())
+        if th:
+            say("solving temperature")
+            res.thermal = th.solve()
+            res.iterations = 1
+    res.timings["dc+thermal"] = time.time() - t0
+
+    for (rail, a), r in zip(analyses, dcs):
+        res.dc[rail["net"]] = r
+        lim = _limits(proj, rail.get("limits"))
+        g = f"rail {rail['net']}"
+        name, vmin = r.worst_sink
+        drop = r.v_max - vmin
+        _check(res.checks, g, f"voltage drop at {name}", 100 * drop / r.v_max, lim["drop_percent"], "%",
+               f"{drop * 1e3:.1f} mV of {r.v_max:g} V")
+        if lim["drop_mv"] is not None:
+            _check(res.checks, g, f"voltage drop at {name}", drop * 1e3, lim["drop_mv"], "mV")
+        jm, layer, x, y = r.j_max_location()
+        st = _check(res.checks, g, "current density", jm * 1e-6, lim["current_density_a_mm2"], "A/mm2",
+                    f"on {layer} at ({x / MM:.1f}, {y / MM:.1f}) mm")
+        if st == "fail":
+            res.checks[-1].detail += (f"; the neck needs about {jm * 1e-6 / lim['current_density_a_mm2']:.1f}x "
+                                      "the copper cross-section (wider, thicker, or a parallel layer)")
+        if r.vias:
+            v = r.vias[0]
+            st = _check(res.checks, g, "via current", r.via_max, lim["via_current_a"], "A",
+                        f"{v.kind} at ({v.x / MM:.1f}, {v.y / MM:.1f}) mm, drill {v.drill / MM:.2f} mm")
+            if st == "fail":
+                over = [q for q in r.vias if q.current > lim["via_current_a"]]
+                extra = int(np.ceil(sum(q.current for q in over) / lim["via_current_a"])) - len(over)
+                res.checks[-1].detail += f"; {len(over)} barrels over the limit, add about {max(extra, 1)} vias beside them"
+        _check(res.checks, g, "copper loss", r.power, None, "W")
+        res.warnings += [f"{rail['net']}: {w}" for w in r.warnings]
+
+    if res.thermal is not None:
+        lim = _limits(proj, (tp or {}).get("limits"))
+        rt = res.thermal
+        _check(res.checks, "thermal", "hottest point of the board", rt.t_max, lim["board_temp_c"], "C",
+               f"ambient {rt.t_amb:g} C")
+        for c in sorted(rt.components, key=lambda q: -q.junction):
+            _check(res.checks, "thermal", f"junction of {c.ref}", c.junction, c.limit, "C",
+                   f"{c.power:g} W, board under it {c.board:.1f} C")
+        res.warnings += list(rt.warnings)
+
+    # ---- impedance
+    zp = proj.get("impedance")
+    if zp:
+        t0 = time.time()
+        targets = zp.get("targets") or []
+        pats = None if zp.get("scan_all") else [p for t in targets
+                                                for p in ([t["nets"]] if isinstance(t["nets"], str) else t["nets"])]
+        if pats is None or pats:
+            say("scanning track impedance")
+            scan = ImpedanceScan(layout, nets=pats, refine=zp.get("refine", 0.5),
+                                 min_length=zp.get("min_length_mm", 0.2) * MM)
+            res.zscan = scan.run()
+            lim = _limits(proj, zp.get("limits"))
+            import fnmatch
+            for t in targets:
+                tp_ = [t["nets"]] if isinstance(t["nets"], str) else t["nets"]
+                tol = t.get("tolerance_percent", lim["impedance_tolerance_percent"])
+                hit = [n for n in res.zscan.nets.values() if any(fnmatch.fnmatchcase(n.net, p) for p in tp_)]
+                if not hit:
+                    res.checks.append(Check("impedance", f"nets {', '.join(tp_)}", None, None, "ohm", "warn",
+                                            "no routed net matches"))
+                for n in sorted(hit, key=lambda q: q.net):
+                    if t.get("zdiff") is not None:
+                        if n.z_diff is None:
+                            res.checks.append(Check("impedance", f"{n.net} differential", None, t["zdiff"],
+                                                    "ohm", "warn", "no partner track found beside it"))
+                        else:
+                            dev = 100 * abs(n.z_diff - t["zdiff"]) / t["zdiff"]
+                            _check(res.checks, "impedance", f"{n.net} differential, target {t['zdiff']:g} ohm",
+                                   dev, tol, "% off", f"Zdiff {n.z_diff:.1f} ohm with {n.partner}")
+                    if t.get("z0") is not None:
+                        if not np.isfinite(n.z_min):
+                            res.checks.append(Check("impedance", f"{n.net}", None, t["z0"], "ohm", "fail",
+                                                    "no reference plane anywhere along the net"))
+                        else:
+                            dev = 100 * max(abs(n.z_min - t["z0"]), abs(n.z_max - t["z0"])) / t["z0"]
+                            _check(res.checks, "impedance", f"{n.net}, target {t['z0']:g} ohm", dev, tol, "% off",
+                                   f"Z0 {n.z_min:.1f} .. {n.z_max:.1f} ohm over {n.length / MM:.1f} mm")
+                    if n.unreferenced > 0:
+                        _check(res.checks, "impedance", f"{n.net} length without a reference plane",
+                               n.unreferenced / MM, lim["max_unreferenced_mm"], "mm")
+                    if n.gap_length > 0:
+                        _check(res.checks, "impedance", f"{n.net} length over a plane gap",
+                               n.gap_length / MM, lim["max_plane_gap_mm"], "mm")
+            res.warnings += list(res.zscan.warnings)
+        res.timings["impedance"] = time.time() - t0
+    return res
+
+
+# --------------------------------------------------------------------- init
+def power_net_candidates(layout, limit=8):
+    """Nets that look like supply rails: named like one, or drawn with
+    copper pours and many pads."""
+    stats = layout.net_stats()
+    out = []
+    for net, s in stats.items():
+        if _GROUND_NAME.match(net):
+            continue
+        score = 3 * bool(_POWER_NAME.match(net)) + min(s["polygons"], 3) + min(s["pads"] / 10.0, 2)
+        if score >= 2 and s["pads"] >= 2:
+            out.append((score, net))
+    return [n for _, n in sorted(out, key=lambda q: (-q[0], q[1]))[:limit]]
+
+
+def _guess_ends(layout, net):
+    """Likely source and sinks of a rail from the reference designators."""
+    by_ref = {}
+    for p in layout.net_pads(net):
+        if p.ref:
+            by_ref.setdefault(p.ref, []).append(p)
+
+    def cls(ref):
+        return re.match(r"[A-Za-z]*", ref).group(0).upper()
+    order = ["J", "P", "CN", "X", "L", "FB", "F", "TP"]
+    srcs = sorted((r for r in by_ref if cls(r) in order), key=lambda r: (order.index(cls(r)), r))
+    loads = sorted(r for r in by_ref if cls(r) in ("U", "IC", "Q", "M", "D", "LED", "K"))
+    if not srcs and loads:
+        srcs, loads = loads[:1], loads[1:]
+    return srcs[:1], [r for r in loads if r not in srcs[:1]][:8]
+
+
+def starter_project(board_path, layout=None):
+    """A project dict with guessed rails for ``fempcb init``; the voltages
+    and currents are placeholders to be edited."""
+    layout = layout or read_layout(board_path)
+    rails = []
+    for net in power_net_candidates(layout):
+        srcs, loads = _guess_ends(layout, net)
+        if not srcs or not loads:
+            continue
+        m = re.search(r"(\d+)V(\d*)", net.upper())
+        volt = float(f"{m.group(1)}.{m.group(2) or 0}") if m else 5.0
+        rails.append({"net": net,
+                      "sources": [{"pads": s, "voltage": volt} for s in srcs],
+                      "sinks": [{"pads": l, "current": 0.5} for l in loads]})
+    powered = sorted({s["pads"] for r in rails for s in r["sinks"]})[:6]
+    pairs = sorted(n for n in layout.nets if re.search(r"(_P|_N|\+|-|DP|DM)$", n) and
+                   any(t.net == n for t in layout.tracks))
+    proj = {
+        "name": layout.name or os.path.splitext(os.path.basename(board_path))[0],
+        "board": os.path.basename(board_path),
+        "limits": {k: v for k, v in DEFAULT_LIMITS.items() if v is not None},
+        "rails": rails,
+        "thermal": {"ambient_c": 25.0, "h_top": 10.0, "h_bot": 10.0, "emissivity": 0.9,
+                    "components": [{"ref": r, "power_w": 0.25} for r in powered]},
+    }
+    if pairs:
+        proj["impedance"] = {"targets": [{"nets": pairs[:8], "zdiff": 100.0, "tolerance_percent": 10.0}]}
+    return proj

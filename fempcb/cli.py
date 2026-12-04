@@ -1,8 +1,14 @@
-"""Command line: impedance, trace heating, IR drop and board temperature.
+"""fempcb: finite-element PCB analysis.
+
+Read a KiCad, Altium, IPC-2581 or HyperLynx board and check its DC drop,
+temperature and track impedance; or solve a single cross-section.
 Dimensions are in millimetres."""
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import sys
 
 import numpy as np
 
@@ -12,6 +18,11 @@ from .boardfile import plot_board, run_board
 from .tline import write_touchstone
 
 MM = 1e-3
+
+
+def _version():
+    from . import __version__
+    return f"fempcb {__version__}"
 
 
 def _common(p):
@@ -33,8 +44,204 @@ def _common(p):
                    help="board width available for heat spreading, mm")
 
 
+def _pairs(items, what):
+    """Parse REF=VALUE arguments."""
+    out = []
+    for it in items or []:
+        ref, sep, val = it.rpartition("=")
+        if not sep:
+            raise ValueError(f"expected {what} as NAME=VALUE, got {it!r}")
+        out.append((ref, float(val)))
+    return out
+
+
+def _layout_parsers(sub):
+    p = sub.add_parser("info", help="summary of a board file: stackup, nets, likely power rails")
+    p.add_argument("board")
+    p.add_argument("--nets", action="store_true", help="list every net")
+    p = sub.add_parser("convert", help="convert a board to HyperLynx .hyp or Altium .PcbDoc")
+    p.add_argument("board")
+    p.add_argument("out")
+    p = sub.add_parser("init", help="write a starter project file for a board")
+    p.add_argument("board")
+    p.add_argument("-o", "--out", help="project file (default: <board>.fempcb.json)")
+    p = sub.add_parser("run", help="run a project file and check every limit")
+    p.add_argument("project")
+    p.add_argument("--report", help="HTML report to write (default: <project>.html)")
+    p.add_argument("--json", help="JSON results to write")
+    p.add_argument("--junit", help="JUnit XML to write (for CI)")
+    p.add_argument("--no-report", action="store_true", help="skip the HTML report")
+    p.add_argument("--open", action="store_true", help="open the report in the browser")
+    p = sub.add_parser("dcdrop", help="DC drop of one net of a board")
+    p.add_argument("board")
+    p.add_argument("--net", required=True)
+    p.add_argument("--source", action="append", required=True, metavar="PADS=VOLTS",
+                   help="e.g. U3.2=3.3 or J1=12 (repeatable)")
+    p.add_argument("--sink", action="append", required=True, metavar="PADS=AMPS",
+                   help="e.g. U1=1.5 (repeatable)")
+    p.add_argument("--pitch", type=float, help="raster pitch, mm")
+    p.add_argument("--plot", help="PNG of the drop and current density")
+    p = sub.add_parser("heat", help="temperature of a board from component powers")
+    p.add_argument("board")
+    p.add_argument("--power", action="append", required=True, metavar="REF=WATTS", help="repeatable")
+    p.add_argument("--tamb", type=float, default=25.0)
+    p.add_argument("--hconv", type=float, default=10.0, help="convection coefficient, W/m2/K")
+    p.add_argument("--airflow", type=float, help="air speed in m/s (replaces --hconv)")
+    p.add_argument("--emissivity", type=float, default=0.9)
+    p.add_argument("--edge", action="append", metavar="SIDE=TEMP",
+                   help="edge clamped to a chassis, e.g. left=40 (repeatable)")
+    p.add_argument("--pitch", type=float, help="raster pitch, mm")
+    p.add_argument("--plot", help="PNG of the temperature maps")
+    p = sub.add_parser("zscan", help="impedance of the routed tracks of a board")
+    p.add_argument("board")
+    p.add_argument("--nets", action="append", help="net name pattern, e.g. 'USB_*' (repeatable)")
+    p.add_argument("--target", type=float, help="single-ended target in ohms, for the plot scale")
+    p.add_argument("--limit", type=int, default=25, help="rows to print")
+    p.add_argument("--plot", help="PNG of the tracks coloured by impedance")
+    p.add_argument("--csv", help="CSV with every net")
+    p = sub.add_parser("gui", help="open the browser interface")
+    p.add_argument("board", nargs="?", help="board or project file to open")
+    p.add_argument("--port", type=int, default=0)
+    p.add_argument("--no-browser", action="store_true")
+
+
+def _cmd_info(a):
+    from .layout import read_layout
+    from .project import power_net_candidates
+    lay = read_layout(a.board)
+    print(lay.summary())
+    cand = power_net_candidates(lay)
+    if cand:
+        print("likely power rails: " + ", ".join(cand))
+    if a.nets:
+        st = lay.net_stats()
+        print(f"{'net':<28}{'pads':>6}{'vias':>6}{'tracks':>8}{'length':>10}  layers")
+        for n in sorted(st):
+            s = st[n]
+            print(f"{n:<28}{s['pads']:>6}{s['vias']:>6}{s['tracks']:>8}{s['length'] * 1e3:>8.1f}mm  "
+                  f"{', '.join(sorted(s['layers']))}")
+    for w in lay.warnings:
+        print(f"warning: {w}")
+    return 0
+
+
+def _cmd_convert(a):
+    from .layout import read_layout, write_layout
+    lay = read_layout(a.board)
+    write_layout(lay, a.out)
+    print(f"wrote {a.out}")
+    return 0
+
+
+def _cmd_init(a):
+    from .project import starter_project
+    out = a.out or os.path.splitext(a.board)[0] + ".fempcb.json"
+    proj = starter_project(a.board)
+    proj["board"] = os.path.relpath(os.path.abspath(a.board), os.path.dirname(os.path.abspath(out)))
+    with open(out, "w") as fh:
+        json.dump(proj, fh, indent=2)
+    print(f"wrote {out}")
+    print(f"  {len(proj['rails'])} rails guessed: " + ", ".join(r["net"] for r in proj["rails"]))
+    print("  the voltages, currents and powers are placeholders: edit them, then\n"
+          f"  fempcb run {out}")
+    return 0
+
+
+def _cmd_run(a):
+    from .project import run_project
+    from .report import write_reports
+    res = run_project(a.project, progress=lambda m: print(f"... {m}", file=sys.stderr))
+    print(res.summary())
+    html_path = None if a.no_report else (a.report or os.path.splitext(a.project)[0] + ".html")
+    for f in write_reports(res, html_path, a.json, a.junit):
+        print(f"wrote {f}")
+    if a.open and html_path:
+        import webbrowser
+        webbrowser.open("file://" + os.path.abspath(html_path))
+    return 0 if res.passed else 1
+
+
+def _cmd_dcdrop(a):
+    from .layout import read_layout
+    from .pdn import DCAnalysis
+    lay = read_layout(a.board)
+    an = DCAnalysis(lay, a.net, pitch=a.pitch * MM if a.pitch else None)
+    for pads, v in _pairs(a.source, "--source"):
+        an.add_source(pads, v)
+    for pads, i in _pairs(a.sink, "--sink"):
+        an.add_sink(pads, i)
+    r = an.solve()
+    print(r.summary())
+    if a.plot:
+        from . import viz
+        refs = sorted({p.split(".")[0] for p, _ in _pairs(a.source, "") + _pairs(a.sink, "")})
+        with open(a.plot, "wb") as fh:
+            fh.write(viz.fig_dc(r, lay, refs))
+        print(f"wrote {a.plot}")
+    return 0
+
+
+def _cmd_heat(a):
+    from .boardthermal import ThermalAnalysis, forced_convection_h
+    from .layout import read_layout
+    lay = read_layout(a.board)
+    h = a.hconv
+    if a.airflow:
+        x0, y0, x1, y1 = lay.bbox
+        h = forced_convection_h(a.airflow, x1 - x0)
+        print(f"forced convection at {a.airflow:g} m/s: h = {h:.1f} W/m2/K")
+    th = ThermalAnalysis(lay, pitch=a.pitch * MM if a.pitch else None, h_top=h, h_bot=h, t_amb=a.tamb,
+                         emissivity=a.emissivity)
+    for ref, w in _pairs(a.power, "--power"):
+        th.set_power(ref, w)
+    for side, t in _pairs(a.edge, "--edge"):
+        th.add_edge_sink(side, t)
+    r = th.solve()
+    print(r.summary())
+    if a.plot:
+        from . import viz
+        with open(a.plot, "wb") as fh:
+            fh.write(viz.fig_thermal(r, lay))
+        print(f"wrote {a.plot}")
+    return 0
+
+
+def _cmd_zscan(a):
+    from .layout import read_layout
+    from .zscan import ImpedanceScan
+    lay = read_layout(a.board)
+    r = ImpedanceScan(lay, nets=a.nets).run()
+    print(r.summary(a.limit))
+    if a.csv:
+        with open(a.csv, "w") as fh:
+            fh.write("net,length_mm,z0_min,z0_max,z0_mean,z_diff,partner,delay_ps,unreferenced_mm,plane_gap_mm,layers\n")
+            for n in sorted(r.nets.values(), key=lambda q: q.net):
+                fh.write(f"{n.net},{n.length * 1e3:.3f},{n.z_min:.2f},{n.z_max:.2f},{n.z_mean:.2f},"
+                         f"{'' if n.z_diff is None else f'{n.z_diff:.2f}'},{n.partner or ''},"
+                         f"{n.delay * 1e12:.1f},{n.unreferenced * 1e3:.3f},{n.gap_length * 1e3:.3f},"
+                         f"{' '.join(n.layers)}\n")
+        print(f"wrote {a.csv}")
+    if a.plot:
+        from . import viz
+        with open(a.plot, "wb") as fh:
+            fh.write(viz.fig_zscan(r, lay, a.target))
+        print(f"wrote {a.plot}")
+    return 0
+
+
+def _cmd_gui(a):
+    from .gui import serve
+    return serve(a.board, port=a.port, open_browser=not a.no_browser)
+
+
+_LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
+                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui}
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="fempcb", description=__doc__)
+    ap = argparse.ArgumentParser(prog="fempcb", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=_version())
     sub = ap.add_subparsers(dest="cmd", required=True)
     ms = sub.add_parser("microstrip", help="microstrip or edge-coupled microstrip pair")
     _common(ms)
@@ -47,7 +254,15 @@ def main(argv=None):
     bd = sub.add_parser("board", help="IR drop and/or temperature of a board described in JSON")
     bd.add_argument("file", help="JSON board description (see fempcb/boardfile.py)")
     bd.add_argument("--plot", help="PNG file for the voltage and temperature maps")
+    _layout_parsers(sub)
     a = ap.parse_args(argv)
+    if a.cmd in _LAYOUT_CMDS:
+        try:
+            return _LAYOUT_CMDS[a.cmd](a)
+        except (KeyError, ValueError, FileNotFoundError) as exc:
+            msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+            print(f"fempcb: error: {msg}", file=sys.stderr)
+            return 2
 
     if a.cmd == "board":
         res = run_board(a.file)

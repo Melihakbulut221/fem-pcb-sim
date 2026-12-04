@@ -1,0 +1,262 @@
+"""Reports of a project run: one self-contained HTML page, JSON for scripts
+and JUnit XML for CI systems."""
+from __future__ import annotations
+
+import base64
+import datetime
+import html
+import json
+from xml.sax.saxutils import escape, quoteattr
+
+import numpy as np
+
+_CSS = """
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--mute:#5f6b7a;--line:#dfe3e8;--ok:#1a7f4b;--bad:#c62828;
+--warn:#b26a00;--info:#44607c}
+@media (prefers-color-scheme:dark){:root{--bg:#14181d;--card:#1c2229;--ink:#e6eaef;--mute:#9aa6b2;
+--line:#2c343d;--ok:#4cc38a;--bad:#ff6b6b;--warn:#f0a84a;--info:#8fb1d1}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:34px 0 10px}h3{font-size:15px;margin:18px 0 6px}
+.sub{color:var(--mute);margin-bottom:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:12px 0}
+.verdict{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.big{font-size:22px;font-weight:700;padding:6px 16px;border-radius:8px;color:#fff}
+.big.pass{background:var(--ok)}.big.fail{background:var(--bad)}
+.tiles{display:flex;gap:26px;flex-wrap:wrap}.tile b{display:block;font-size:20px}
+.tile span{color:var(--mute);font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:600;font-size:12.5px;text-transform:uppercase;letter-spacing:.03em}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.b{display:inline-block;min-width:46px;text-align:center;padding:1px 8px;border-radius:5px;font-size:12px;
+font-weight:700;color:#fff}
+.b.pass{background:var(--ok)}.b.fail{background:var(--bad)}.b.warn{background:var(--warn)}
+.b.info{background:var(--info)}
+img{max-width:100%;height:auto;border-radius:6px;background:#fff}
+.scroll{overflow-x:auto}.mute{color:var(--mute)}
+ul{margin:6px 0;padding-left:20px}footer{margin-top:40px;color:var(--mute);font-size:13px}
+"""
+
+
+def _e(x):
+    return html.escape(str(x))
+
+
+def _num(v, fmt="{:.3g}"):
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return "–"
+    return fmt.format(v)
+
+
+def _img(png, alt):
+    return (f'<div class="scroll"><img alt="{_e(alt)}" '
+            f'src="data:image/png;base64,{base64.b64encode(png).decode()}"></div>')
+
+
+def _checks_table(checks):
+    rows = ["<table><tr><th></th><th>check</th><th class=n>value</th><th class=n>limit</th><th>note</th></tr>"]
+    for c in checks:
+        val = _num(c.value) + (f" {_e(c.unit)}" if c.value is not None else "")
+        lim = "" if c.limit is None else f"{c.limit:g} {_e(c.unit)}"
+        rows.append(f'<tr><td><span class="b {c.status}">{c.status.upper()}</span></td><td>{_e(c.name)}</td>'
+                    f"<td class=n>{val}</td><td class=n>{lim}</td><td class=mute>{_e(c.detail)}</td></tr>")
+    rows.append("</table>")
+    return "".join(rows)
+
+
+def figures(result):
+    """PNG figures of a run as ``{name: bytes}`` (empty without matplotlib)."""
+    try:
+        from . import viz
+        viz._plt()
+    except Exception:
+        return {}
+    lay = result.layout
+    out = {"layers": viz.fig_layers(lay)}
+    for rail in result.project.get("rails") or []:
+        r = result.dc.get(rail["net"])
+        if r is None:
+            continue
+        refs = sorted({s["pads"].split(".")[0] for s in (rail.get("sources") or []) + (rail.get("sinks") or [])})
+        out[f"dc_{rail['net']}"] = viz.fig_dc(r, lay, refs)
+    if result.thermal is not None:
+        out["thermal"] = viz.fig_thermal(result.thermal, lay)
+    if result.zscan is not None and result.zscan.segments:
+        out["impedance"] = viz.fig_zscan(result.zscan, lay)
+    return out
+
+
+def html_report(result, figs=None):
+    """The whole run as one HTML page with embedded figures."""
+    from . import __version__
+    figs = figures(result) if figs is None else figs
+    lay = result.layout
+    x0, y0, x1, y1 = lay.bbox
+    n_fail = len(result.failed)
+    n_warn = sum(c.status == "warn" for c in result.checks)
+    verdict = "pass" if result.passed else "fail"
+    p = [f"<!doctype html><html lang=en><head><meta charset=utf-8>"
+         f"<meta name=viewport content='width=device-width,initial-scale=1'>"
+         f"<title>{_e(result.name)} - fempcb report</title><style>{_CSS}</style></head><body><main>",
+         f"<h1>{_e(result.name)}</h1>",
+         f"<div class=sub>{_e(result.board_file.replace(chr(92), '/').split('/')[-1])} · "
+         f"{datetime.datetime.now():%Y-%m-%d %H:%M} · fempcb {__version__}</div>",
+         f'<div class="card verdict"><span class="big {verdict}">{verdict.upper()}</span><div class=tiles>'
+         f"<div class=tile><b>{len(result.checks) - n_fail - n_warn}</b><span>checks passed or informative</span></div>"
+         f"<div class=tile><b>{n_fail}</b><span>failed</span></div>"
+         f"<div class=tile><b>{n_warn}</b><span>could not be evaluated</span></div>"
+         f"<div class=tile><b>{(x1 - x0) * 1e3:.1f} × {(y1 - y0) * 1e3:.1f} mm</b><span>board</span></div>"
+         f"<div class=tile><b>{len(lay.copper_layers)}</b><span>copper layers</span></div>"
+         f"<div class=tile><b>{len(lay.nets)}</b><span>nets</span></div></div></div>"]
+    if result.failed:
+        p.append("<div class=card><h3>What fails</h3>" + _checks_table(result.failed) + "</div>")
+
+    groups = []
+    for c in result.checks:
+        if c.group not in groups:
+            groups.append(c.group)
+
+    for rail in result.project.get("rails") or []:
+        net = rail["net"]
+        r = result.dc.get(net)
+        if r is None:
+            continue
+        p.append(f"<h2>Rail {_e(net)}: DC drop</h2><div class=card>")
+        p.append(_checks_table([c for c in result.checks if c.group == f"rail {net}"]))
+        p.append("<h3>Sources and loads</h3><table><tr><th>end</th><th class=n>current (A)</th>"
+                 "<th class=n>voltage (V)</th><th class=n>drop (mV)</th><th class=n>drop (%)</th></tr>")
+        for k, v in r.source_voltage.items():
+            p.append(f"<tr><td>source {_e(k)}</td><td class=n>{r.source_current[k]:.3f}</td>"
+                     f"<td class=n>{v:.4f}</td><td></td><td></td></tr>")
+        for k, (mean, vmin) in r.sink_voltage.items():
+            d = r.v_max - vmin
+            p.append(f"<tr><td>load {_e(k)}</td><td class=n>{r.sink_current[k]:.3f}</td><td class=n>{vmin:.4f}</td>"
+                     f"<td class=n>{d * 1e3:.2f}</td><td class=n>{100 * d / r.v_max:.3f}</td></tr>")
+        p.append("</table>")
+        if r.vias:
+            p.append("<h3>Busiest vias and plated holes</h3><table><tr><th>kind</th><th class=n>x (mm)</th>"
+                     "<th class=n>y (mm)</th><th class=n>drill (mm)</th><th class=n>current (A)</th></tr>")
+            for v in r.vias[:8]:
+                p.append(f"<tr><td>{_e(v.kind)} {_e(v.name)}</td><td class=n>{v.x * 1e3:.2f}</td>"
+                         f"<td class=n>{v.y * 1e3:.2f}</td><td class=n>{v.drill * 1e3:.2f}</td>"
+                         f"<td class=n>{v.current:.3f}</td></tr>")
+            p.append("</table>")
+        if f"dc_{net}" in figs:
+            p.append(_img(figs[f"dc_{net}"], f"voltage drop and current density of {net}"))
+        p.append("</div>")
+
+    if result.thermal is not None:
+        t = result.thermal
+        p.append("<h2>Board temperature</h2><div class=card>")
+        p.append(_checks_table([c for c in result.checks if c.group == "thermal"]))
+        p.append(f"<p class=mute>Heat in {t.power_in:.3f} W = convection {t.power_convected:.3f} W + radiation "
+                 f"{t.power_radiated:.3f} W + chassis {t.power_to_sinks:.3f} W."
+                 + (f" Copper loss and temperature solved together in {result.iterations} iterations."
+                    if result.iterations > 1 else "") + "</p>")
+        if t.components:
+            p.append("<table><tr><th>part</th><th class=n>power (W)</th><th class=n>board (°C)</th>"
+                     "<th class=n>case (°C)</th><th class=n>junction (°C)</th><th class=n>limit (°C)</th></tr>")
+            for c in sorted(t.components, key=lambda q: -q.junction):
+                p.append(f"<tr><td>{_e(c.ref)}</td><td class=n>{c.power:.3g}</td><td class=n>{c.board:.1f}</td>"
+                         f"<td class=n>{c.case:.1f}</td><td class=n>{c.junction:.1f}</td>"
+                         f"<td class=n>{_num(c.limit, '{:.0f}')}</td></tr>")
+            p.append("</table>")
+        if "thermal" in figs:
+            p.append(_img(figs["thermal"], "board temperature"))
+        p.append("</div>")
+
+    if result.zscan is not None:
+        z = result.zscan
+        p.append("<h2>Track impedance</h2><div class=card>")
+        zc = [c for c in result.checks if c.group == "impedance"]
+        if zc:
+            p.append(_checks_table(zc))
+        p.append(f"<p class=mute>{len(z.nets)} nets, {len(z.segments)} track segments, "
+                 f"{z.solved} distinct cross-sections solved with the field solver.</p>")
+        p.append("<table><tr><th>net</th><th class=n>length (mm)</th><th class=n>Z0 min</th><th class=n>Z0 max</th>"
+                 "<th class=n>Zdiff</th><th class=n>delay (ps)</th><th>layers</th><th>notes</th></tr>")
+        for n in sorted(z.nets.values(), key=lambda q: -q.length)[:60]:
+            notes = []
+            if n.unreferenced > 0:
+                notes.append(f"{n.unreferenced * 1e3:.1f} mm without a reference plane")
+            if n.gap_length > 0:
+                notes.append(f"{n.gap_length * 1e3:.1f} mm over a plane gap")
+            p.append(f"<tr><td>{_e(n.net)}</td><td class=n>{n.length * 1e3:.1f}</td><td class=n>{_num(n.z_min, '{:.1f}')}</td>"
+                     f"<td class=n>{_num(n.z_max, '{:.1f}')}</td><td class=n>{_num(n.z_diff, '{:.1f}')}</td>"
+                     f"<td class=n>{n.delay * 1e12:.0f}</td><td>{_e(', '.join(n.layers))}</td>"
+                     f"<td class=mute>{_e('; '.join(notes))}</td></tr>")
+        p.append("</table>")
+        if len(z.nets) > 60:
+            p.append(f"<p class=mute>Longest 60 of {len(z.nets)} nets shown; the JSON output has all of them.</p>")
+        if "impedance" in figs:
+            p.append(_img(figs["impedance"], "track impedance"))
+        p.append("</div>")
+
+    p.append("<h2>Board</h2><div class=card><table><tr><th>layer</th><th>kind</th><th class=n>thickness (µm)</th>"
+             "<th class=n>εr</th><th class=n>tan δ</th><th>material</th></tr>")
+    for l in lay.stackup:
+        di = l.kind != "copper"
+        p.append(f"<tr><td>{_e(l.name)}</td><td>{_e(l.kind)}</td><td class=n>{l.thickness * 1e6:.0f}</td>"
+                 f"<td class=n>{f'{l.eps_r:.2f}' if di else ''}</td><td class=n>{f'{l.tand:.3f}' if di else ''}</td>"
+                 f"<td>{_e(l.material)}</td></tr>")
+    p.append("</table>")
+    if "layers" in figs:
+        p.append(_img(figs["layers"], "copper layers"))
+    p.append("</div>")
+
+    if result.warnings:
+        seen = list(dict.fromkeys(result.warnings))
+        p.append("<h2>Warnings</h2><div class=card><ul>" + "".join(f"<li>{_e(w)}</li>" for w in seen)
+                 + "</ul></div>")
+    if not figs:
+        p.append("<p class=mute>Install matplotlib to get the maps in this report.</p>")
+    times = ", ".join(f"{k} {v:.1f} s" for k, v in result.timings.items())
+    p.append(f"<footer>Generated by fempcb {__version__} ({times}). Models: raster finite-difference copper "
+             "sheets joined by via barrels for DC drop; layered copper-map conduction with convection and "
+             "radiation for temperature; 2-D quasi-TEM finite elements for impedance. These are first-pass "
+             "engineering estimates, not a substitute for measurement.</footer></main></body></html>")
+    return "".join(p)
+
+
+def junit_xml(result):
+    """JUnit XML: one test case per check, failures where a limit is broken."""
+    cases = []
+    for c in result.checks:
+        name = quoteattr(c.name)
+        cls = quoteattr(f"fempcb.{c.group}")
+        val = "n/a" if c.value is None else f"{c.value:.6g} {c.unit}"
+        body = ""
+        if c.status == "fail":
+            msg = f"{val} exceeds limit {c.limit:g} {c.unit}" if c.value is not None else c.detail
+            body = f"<failure message={quoteattr(msg)}>{escape(c.detail)}</failure>"
+        elif c.status == "warn":
+            body = f"<skipped message={quoteattr(c.detail or 'not evaluated')}/>"
+        else:
+            body = f"<system-out>{escape(val + ' ' + c.detail)}</system-out>"
+        cases.append(f"  <testcase classname={cls} name={name}>{body}</testcase>")
+    n_fail = len(result.failed)
+    n_skip = sum(c.status == "warn" for c in result.checks)
+    total = sum(result.timings.values())
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<testsuite name={quoteattr("fempcb " + result.name)} tests="{len(result.checks)}" '
+            f'failures="{n_fail}" skipped="{n_skip}" time="{total:.2f}">\n' + "\n".join(cases) + "\n</testsuite>\n")
+
+
+def write_reports(result, html_path=None, json_path=None, junit_path=None):
+    """Write whichever outputs are named; returns the list of files."""
+    done = []
+    if html_path:
+        with open(html_path, "w", encoding="utf-8") as fh:
+            fh.write(html_report(result))
+        done.append(html_path)
+    if json_path:
+        with open(json_path, "w", encoding="utf-8") as fh:
+            json.dump(result.to_dict(), fh, indent=1)
+        done.append(json_path)
+    if junit_path:
+        with open(junit_path, "w", encoding="utf-8") as fh:
+            fh.write(junit_xml(result))
+        done.append(junit_path)
+    return done

@@ -1,0 +1,161 @@
+"""Figures for layout-based results (PNG bytes, matplotlib Agg backend)."""
+from __future__ import annotations
+
+import io
+
+import numpy as np
+
+
+def _plt():
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    return plt
+
+
+def _png(fig, dpi=110):
+    plt = _plt()
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def _decorate(ax, layout, refs=(), side=None, color="w"):
+    for k, loop in enumerate(layout.outline):
+        p = np.vstack([loop, loop[:1]]) * 1e3
+        ax.plot(p[:, 0], p[:, 1], color="0.35", lw=0.8)
+    for ref in refs:
+        c = layout.components.get(ref)
+        if c is None or c.bbox is None or (side and c.side != side):
+            continue
+        x0, y0, x1, y1 = (v * 1e3 for v in c.bbox)
+        ax.plot([x0, x1, x1, x0, x0], [y0, y0, y1, y1, y0], color=color, lw=0.9)
+        ax.annotate(ref, (0.5 * (x0 + x1), y1), color=color, fontsize=7, ha="center", va="bottom")
+    ax.set_aspect("equal")
+    ax.set_xlabel("x (mm)")
+    ax.set_ylabel("y (mm)")
+
+
+def _grid_axes(n, width=6.2, height=4.6, cols=2):
+    plt = _plt()
+    cols = min(cols, n)
+    rows = -(-n // cols)
+    fig, axes = plt.subplots(rows, cols, figsize=(width * cols, height * rows), squeeze=False)
+    flat = list(axes.ravel())
+    for ax in flat[n:]:
+        ax.axis("off")
+    return fig, flat[:n]
+
+
+def fig_layers(layout, pitch=None, max_layers=8):
+    """Copper of each layer."""
+    from .layout.raster import Grid, raster_layer
+    from .pdn import auto_pitch
+    grid = Grid.for_layout(layout, pitch or auto_pitch(layout, 250_000))
+    layers = layout.copper_layers[:max_layers]
+    fig, axes = _grid_axes(len(layers), cols=2 if len(layers) < 5 else 4, width=5.0, height=3.8)
+    ext = np.array(grid.extent) * 1e3
+    for ax, name in zip(axes, layers):
+        f = raster_layer(layout, name, grid)
+        ax.imshow(f.T, origin="lower", extent=ext, cmap="copper", vmin=0, vmax=1.15, interpolation="nearest")
+        ax.set_title(f"{name}  ({100 * f.mean():.0f} % copper)", fontsize=10)
+        _decorate(ax, layout)
+    return _png(fig)
+
+
+def _busy_layers(result, limit=4):
+    power = {l: float(np.nansum(result.power_density[l])) for l in result.layers}
+    return sorted(result.layers, key=lambda l: -power[l])[:limit]
+
+
+def fig_dc(result, layout, refs=()):
+    """Voltage drop (top row) and current density (bottom row) of the layers
+    that carry most of the current."""
+    plt = _plt()
+    layers = _busy_layers(result)
+    layers = [l for l in result.layers if l in layers]
+    fig, axes = plt.subplots(2, len(layers), figsize=(5.6 * len(layers), 8.2), squeeze=False)
+    ext = np.array(result.grid.extent) * 1e3
+    vmax = max(float(np.nanmax(result.v_max - result.voltage[l])) for l in layers) * 1e3
+    jmax = result.j_max * 1e-6
+    for k, name in enumerate(layers):
+        ax = axes[0, k]
+        im = ax.imshow((result.v_max - result.voltage[name]).T * 1e3, origin="lower", extent=ext,
+                       cmap="viridis", vmin=0, vmax=vmax or 1e-9)
+        plt.colorbar(im, ax=ax, label="drop (mV)", shrink=0.75)
+        ax.set_title(f"{result.net} on {name}: voltage drop", fontsize=10)
+        _decorate(ax, layout, refs)
+        ax = axes[1, k]
+        im = ax.imshow(result.j_smooth(name).T * 1e-6, origin="lower", extent=ext, cmap="magma",
+                       vmin=0, vmax=jmax or 1e-9)
+        plt.colorbar(im, ax=ax, label="current density (A/mm2)", shrink=0.75)
+        hot = [v for v in result.vias[:15] if v.current > 0.5 * result.via_max]
+        if hot:
+            ax.scatter([v.x * 1e3 for v in hot], [v.y * 1e3 for v in hot], s=14, facecolors="none",
+                       edgecolors="cyan", linewidths=0.7, label="busiest vias")
+            ax.legend(fontsize=7, loc="upper right")
+        ax.set_title(f"{name}: current density", fontsize=10)
+        _decorate(ax, layout, refs)
+    fig.tight_layout()
+    return _png(fig)
+
+
+def fig_thermal(result, layout):
+    """Temperature of the top and bottom layers with the powered parts."""
+    plt = _plt()
+    layers = [result.layers[0]] + ([result.layers[-1]] if len(result.layers) > 1 else [])
+    fig, axes = plt.subplots(1, len(layers), figsize=(6.6 * len(layers), 5.0), squeeze=False)
+    ext = np.array(result.grid.extent) * 1e3
+    refs = [c.ref for c in result.components]
+    for ax, name, side in zip(axes[0], layers, ("top", "bottom")):
+        im = ax.imshow(result.temperature[name].T, origin="lower", extent=ext, cmap="inferno",
+                       vmin=result.t_min, vmax=result.t_max)
+        plt.colorbar(im, ax=ax, label="T (C)", shrink=0.75)
+        ax.set_title(f"{name}: {np.nanmin(result.temperature[name]):.1f} .. "
+                     f"{np.nanmax(result.temperature[name]):.1f} C", fontsize=10)
+        _decorate(ax, layout, refs, side=side, color="c")
+    fig.tight_layout()
+    return _png(fig)
+
+
+def fig_zscan(result, layout, target=None):
+    """Tracks coloured by characteristic impedance; unreferenced in red dash."""
+    plt = _plt()
+    from matplotlib.collections import LineCollection
+    layers = [l for l in layout.copper_layers if any(s.layer == l for s in result.segments)]
+    fig, axes = _grid_axes(max(len(layers), 1), cols=2)
+    z = np.array([s.z0 for s in result.segments if s.kind != "none"])
+    lo, hi = (np.percentile(z, 2), np.percentile(z, 98)) if len(z) else (40, 60)
+    if target:
+        lo, hi = min(lo, 0.8 * target), max(hi, 1.2 * target)
+    tracks = {}
+    for t in layout.tracks:
+        tracks.setdefault((t.net, t.layer, round(0.5 * (t.x0 + t.x1), 7), round(0.5 * (t.y0 + t.y1), 7)), t)
+    for ax, name in zip(axes, layers):
+        good, col, bad = [], [], []
+        for s in result.segments:
+            if s.layer != name:
+                continue
+            t = tracks.get((s.net, s.layer, round(s.x, 7), round(s.y, 7)))
+            if t is None:
+                continue
+            seg = [(t.x0 * 1e3, t.y0 * 1e3), (t.x1 * 1e3, t.y1 * 1e3)]
+            if s.kind == "none" or s.gap:
+                bad.append(seg)
+            else:
+                good.append(seg)
+                col.append(s.z0)
+        lc = LineCollection(good, array=np.array(col), cmap="turbo", linewidths=1.3)
+        lc.set_clim(lo, hi)
+        ax.add_collection(lc)
+        if bad:
+            ax.add_collection(LineCollection(bad, colors="red", linewidths=1.6, linestyles="dashed",
+                                             label="no reference / plane gap"))
+            ax.legend(fontsize=7, loc="upper right")
+        plt.colorbar(lc, ax=ax, label="Z0 (ohm)", shrink=0.75)
+        ax.set_title(f"{name}: track impedance", fontsize=10)
+        _decorate(ax, layout)
+        ax.autoscale()
+    fig.tight_layout()
+    return _png(fig)

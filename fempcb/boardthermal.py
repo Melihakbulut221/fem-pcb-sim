@@ -121,6 +121,7 @@ class ThermalAnalysis:
         self.mounts = []
         self.joule = []
         self._model = None
+        self._lu = None
 
     # ---------------------------------------------------------------- setup
     def set_power(self, ref, power, theta_jb=None, theta_jc=None, limit=None):
@@ -323,30 +324,49 @@ class ThermalAnalysis:
         conv_bot = fem.load(mesh, h_bot)
         area_node = fem.load(mesh, 1.0)
 
-        temp = np.full(n, self.t_amb)
-        h_rad = np.zeros(2 * m)
-        iterations = 0
-        for iterations in range(1, max_iter + 1):
-            d = diag.copy()
-            r = rhs.copy()
-            film = np.zeros(n)
-            film[top:top + m] += conv_top + h_rad[:m] * area_node
-            film[bot:bot + m] += conv_bot + h_rad[m:] * area_node
-            d += film + sink_g
-            r += film * self.t_amb + sink_g * sink_t
+        # Radiation is linearised about a surface 20 K above ambient and kept in
+        # the matrix; the difference to the true T^4 law goes to the right-hand
+        # side, so one factorisation serves every iteration (and every call
+        # with the same boundary conditions, e.g. electro-thermal loops).
+        ta = self.t_amb + 273.15
+        if self.emissivity > 0:
+            ts0 = ta + 20.0
+            h0 = self.emissivity * SIGMA_SB * (ts0**2 + ta**2) * (ts0 + ta)
+        else:
+            h0 = 0.0
+        film = np.zeros(n)
+        film[top:top + m] += conv_top + h0 * area_node
+        film[bot:bot + m] += conv_bot + h0 * area_node
+        d = diag + film + sink_g
+        r0 = rhs + film * self.t_amb + sink_g * sink_t
+        key = (repr(self.parts), repr(self.edges), repr(self.mounts), self.h_top, self.h_bot,
+               self.emissivity, self.t_amb)
+        if self._lu is None or self._lu[0] != key:
             A = (K + sp.coo_matrix((np.concatenate([np.atleast_1d(v) for v in vals]) if vals else [],
                                     (np.concatenate([np.atleast_1d(v) for v in rows]) if rows else [],
                                      np.concatenate([np.atleast_1d(v) for v in cols]) if cols else [])),
                                    shape=(n, n)).tocsr() + sp.diags(d)).tocsr()
-            new = fem.solve(A, r)
+            self._lu = (key, fem.factor(A))
+        lu = self._lu[1]
+        temp = np.full(n, self.t_amb)
+        h_rad = np.full(2 * m, h0)
+        area2 = np.concatenate([area_node, area_node])
+        iterations = 0
+        for iterations in range(1, max_iter + 1):
+            r = r0.copy()
+            if self.emissivity > 0:
+                surf = np.concatenate([temp[top:top + m], temp[bot:bot + m]])
+                corr = (h0 - h_rad) * area2 * (surf - self.t_amb)
+                r[top:top + m] += corr[:m]
+                r[bot:bot + m] += corr[m:]
+            new = lu.solve(r)
             change = float(np.abs(new - temp).max())
             temp = new
             if self.emissivity <= 0:
                 break
-            ta = self.t_amb + 273.15
             surf = np.concatenate([temp[top:top + m], temp[bot:bot + m]]) + 273.15
             h_rad = self.emissivity * SIGMA_SB * (surf**2 + ta**2) * (surf + ta)
-            if iterations > 1 and change < tol:
+            if change < tol:
                 break
 
         res_t = {}

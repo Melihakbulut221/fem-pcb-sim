@@ -64,8 +64,36 @@ class DCNetResult:
         return name, self.sink_voltage[name][1]
 
     @property
-    def j_max(self):
+    def j_peak(self):
+        """Largest cell value; pad corners are singular, so this grows with
+        mesh refinement.  Use :attr:`j_max` for limits."""
         return max(float(np.nanmax(j)) for j in self.current_density.values())
+
+    def j_smooth(self, layer, window=1e-3):
+        """Current density averaged over a ``window`` wide square of copper."""
+        from scipy.ndimage import uniform_filter
+        j = self.current_density[layer]
+        ok = ~np.isnan(j)
+        size = max(1, int(round(window / self.grid.pitch)))
+        num = uniform_filter(np.where(ok, j, 0.0), size=size, mode="constant")
+        den = uniform_filter(ok.astype(float), size=size, mode="constant")
+        out = np.full(j.shape, np.nan)
+        out[ok] = num[ok] / den[ok]
+        return out
+
+    @property
+    def j_max(self):
+        """Peak current density averaged over 1 mm of copper, A/m2."""
+        return max(float(np.nanmax(self.j_smooth(l))) for l in self.layers)
+
+    def j_max_location(self):
+        best = (0.0, None, 0.0, 0.0)
+        for l in self.layers:
+            j = self.j_smooth(l)
+            k = np.unravel_index(np.nanargmax(j), j.shape)
+            if j[k] > best[0]:
+                best = (float(j[k]), l, self.grid.xc[k[0]], self.grid.yc[k[1]])
+        return best
 
     @property
     def via_max(self):
@@ -80,7 +108,7 @@ class DCNetResult:
             out.append(f"  sink   {k}: {self.sink_current[k]:.3f} A at {low:.4f} V "
                        f"(drop {drop * 1e3:.1f} mV, {100 * drop / self.v_max:.2f} %)")
         out.append(f"  copper loss {self.power * 1e3:.1f} mW, of which vias {self.power_vias * 1e3:.1f} mW")
-        out.append(f"  peak current density {self.j_max * 1e-6:.1f} A/mm2, "
+        out.append(f"  peak current density {self.j_max * 1e-6:.1f} A/mm2 (1 mm average), "
                    f"busiest via {self.via_max:.2f} A ({len(self.vias)} vias and plated holes)")
         out += [f"  warning: {w}" for w in self.warnings]
         return "\n".join(out)

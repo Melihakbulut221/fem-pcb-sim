@@ -47,6 +47,13 @@ def load(mesh, f):
     return out
 
 
+def factor(A):
+    """Sparse LU of a symmetric matrix (ordering chosen for symmetry, which is
+    several times faster than the general default on these problems)."""
+    return splu(A.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
+                options={"SymmetricMode": True})
+
+
 def solve(A, rhs, fixed=None, values=None):
     """Solve A u = rhs with Dirichlet data ``u[fixed] = values``.
 
@@ -66,6 +73,6 @@ def solve(A, rhs, fixed=None, values=None):
         u[fixed] = values
         rhs = rhs - A[:, fixed] @ u[fixed]
     if len(free):
-        lu = splu(A[free][:, free].tocsc())
+        lu = factor(A[free][:, free])
         u[free] = lu.solve(rhs[free])
     return u

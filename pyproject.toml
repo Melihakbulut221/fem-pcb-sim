@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fempcb"
-version = "0.1.0"
-description = "2-D finite-element PCB simulator: impedance, crosstalk, IR drop and board temperature"
+version = "0.2.0"
+description = "Finite-element PCB analysis: DC drop, board temperature and track impedance straight from KiCad, Altium, IPC-2581 and HyperLynx files"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
@@ -19,7 +19,7 @@ dev = ["pytest>=7", "matplotlib>=3.5"]
 fempcb = "fempcb.cli:main"
 
 [tool.setuptools]
-packages = ["fempcb"]
+packages = ["fempcb", "fempcb.layout"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
