@@ -1,6 +1,6 @@
 # fempcb — finite-element checks for a routed PCB
 
-Open a board from **KiCad, Altium, IPC-2581 or HyperLynx**, say where the power
+Open a board from **KiCad, Altium, ODB++, IPC-2581 or HyperLynx**, say where the power
 comes in and where it goes, and get one report that answers:
 
 | Question | What is solved | What you get |
@@ -179,6 +179,7 @@ follow the same pattern.
 |---|---|---|---|
 | KiCad `.kicad_pcb` | yes | | versions 6 to 10; zones are read as filled, so refill before saving |
 | IPC-2581 `.xml` / `.cvg` | yes | | revisions A to C; the neutral route out of Allegro, OrCAD, Xpedition, PADS, Altium |
+| ODB++ job: `.zip`, `.tgz` or folder | yes | | matrix, stackup attributes, copper features with standard symbols, nets from `eda/data`, components and pins, profile. The fabrication export of Altium, Allegro, Xpedition, PADS and KiCad |
 | Altium `.PcbDoc` | yes | yes | binary and ASCII; tracks, arcs, pads, vias, fills, regions, polygons, stackup. Plane layers are read as solid copper |
 | HyperLynx `.hyp` | yes | yes | the BoardSim format most tools can export |
 
@@ -186,11 +187,15 @@ The readers were cross-checked on eight real boards of 4 to 12 layers (up to
 2,100 tracks and 2,900 vias): each KiCad board was exported to IPC-2581 by
 KiCad itself and written as `.hyp` and `.PcbDoc` (binary and ASCII) by this
 project, and all four were read back. Every format gave the same nets and
-the same copper area per layer within 1.5 %. **The Altium
+the same copper area per layer within 1.5 %. For ODB++ all 24 boards at hand
+were exported by KiCad 10 and read back: the same nets, tracks, vias, pads and
+components as the KiCad file, copper area per layer within 0.4 %, and the
+same DC drop on a rail within 6 %. ODB++ jobs written by other tools have not
+been tried. **The Altium
 reader has only been exercised on files written by this project's own writer,
 from the published record layout, not yet on a board saved by Altium
 Designer.** If a real `.PcbDoc` reads wrongly, please open an issue with the
-file, or export IPC-2581 from Altium in the meantime.
+file, or export ODB++ or IPC-2581 from Altium in the meantime.
 
 ## How the answers are made
 
@@ -231,7 +236,7 @@ position.
 
 ## Validation
 
-`pytest` runs 85 tests. Those with a closed-form reference:
+`pytest` runs 88 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -241,7 +246,7 @@ position.
 | Copper strip between two pads, from a layout | ρ L / (W t) | better than 3 % at 0.25 mm pitch |
 | 0.2 and 0.5 mm tracks at 0°, 30°, 45°, two grid pitches | ρ L / (W t) | 5 % |
 | 1 mm wide poured strip at 0°, 30°, 45°, three grid pitches | ρ L / (W t) | 4 % |
-| KiCad 7 file, the same in KiCad 10 syntax, and its IPC-2581 export by KiCad | same nets, pads, stackup; DC drop of a routed track with a via against ρ L / (W t) | 6 % |
+| KiCad 7 file, the same in KiCad 10 syntax, and its IPC-2581 and ODB++ exports by KiCad | same nets, pads, stackup; DC drop of a routed track with a via against ρ L / (W t) | 6 % |
 | Two layers joined by two vias | current shared equally, total conserved | 2 % |
 | Board with one heat source | energy balance; mean rise = P / (h A) | 1e-6; 15 % |
 | Radiation | energy balance with the T⁴ law | 0.3 % |

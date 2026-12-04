@@ -1,6 +1,6 @@
 """fempcb: finite-element PCB analysis.
 
-Read a KiCad, Altium, IPC-2581 or HyperLynx board and check its DC drop,
+Read a KiCad, Altium, ODB++, IPC-2581 or HyperLynx board and check its DC drop,
 temperature and track impedance; or solve a single cross-section.
 Dimensions are in millimetres."""
 from __future__ import annotations

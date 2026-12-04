@@ -18,6 +18,8 @@ start.
 
 **New in 0.5**
 
+- ODB++ jobs are read (`.zip`, `.tgz` or the job folder), checked against the KiCad files of 24 boards exported by KiCad 10
+- KiCad custom-shaped pads keep their drawn copper (they could leave a part unconnected before)
 - Differential pairs in the routed-net S-parameters: Sdd of the pair as drawn, skew inside the pair (`partner` in `channels`, `fempcb netsp --partner`)
 - Heat sink on a component (`theta_sa`)
 - Browser interface: "add a check" menu for the ground return, crosstalk and the warm-up run

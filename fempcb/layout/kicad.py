@@ -259,20 +259,25 @@ def _footprint(node, lay, nets, copper, graphic):
             nums = [float(v) for v in drill[1:] if isinstance(v, str) and _is_num(v)]
             d = min(nums) * MM if nums else 0.0
         pts = None
+        extra = []
         if shape == "custom":
+            # the anchor is the pad itself; the drawn outlines are extra copper of the same net
             prim = _find(p, "primitives")
-            polys = _all(prim, "gr_poly") if prim else []
-            if polys:
-                loc = _pts(polys[0])
-                rx, ry = rotate(loc[:, 0], loc[:, 1], prot)
-                pts = np.column_stack([x + rx, y + ry])
-                shape = "polygon"
-            else:
-                shape = "rect"
+            for poly in (_all(prim, "gr_poly") if prim else []):
+                loc = _pts(poly)
+                if len(loc) >= 3:
+                    rx, ry = rotate(loc[:, 0], loc[:, 1], prot)
+                    extra.append(np.column_stack([x + rx, y + ry]))
+            opt = _find(p, "options")
+            anchor = _find(opt, "anchor") if opt else None
+            shape = "circle" if anchor and anchor[1] == "circle" else "rect"
         elif shape == "trapezoid":
             shape = "rect"
         if p[2] == "np_thru_hole" or not layers:
             continue
+        for outline in extra:
+            for name in layers:
+                lay.polygons.append(Polygon(name, nets.of(p), outline))
         pad = Pad(nets.of(p), layers, x, y, shape, w, h, prot, d, ref, p[1], pts)
         lay.pads.append(pad)
         comp.pads.append(pad)

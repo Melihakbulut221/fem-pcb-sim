@@ -727,6 +727,54 @@ def test_ipc2581_exported_by_kicad():
     assert set(lay.components) == {"R1", "J1"}
 
 
+def test_odb_exported_by_kicad(tmp_path):
+    """The same board exported by KiCad 10 as an ODB++ job: zip, folder and tgz."""
+    import tarfile
+    import zipfile
+    path = os.path.join(DATA, "mini_odb.zip")
+    lay = read_layout(path)
+    _check_mini(lay)
+    assert set(lay.components) == {"R1", "J1"} and lay.components["R1"].value == "10k"
+    assert lay.components["R1"].bbox is not None and lay.source == "odb++"
+    ref = read_layout(os.path.join(DATA, "mini_v7.kicad_pcb"))
+    assert {p.name for p in lay.pads} == {p.name for p in ref.pads}
+    assert sorted(round(t.length, 5) for t in lay.tracks) == sorted(round(t.length, 5) for t in ref.tracks)
+    zipfile.ZipFile(path).extractall(tmp_path / "job")
+    assert len(read_layout(str(tmp_path / "job")).tracks) == len(lay.tracks)          # as a folder
+    with tarfile.open(tmp_path / "job.tgz", "w:gz") as tf:
+        tf.add(tmp_path / "job", arcname="myjob")                                      # job folder inside
+    again = read_layout(str(tmp_path / "job.tgz"))
+    assert len(again.pads) == len(lay.pads) and again.nets == lay.nets
+    with pytest.raises(ValueError):
+        zipfile.ZipFile(tmp_path / "x.zip", "w").writestr("a.txt", "no job here")
+        read_layout(str(tmp_path / "x.zip"))
+
+
+def test_odb_pour_without_a_net_takes_it_from_its_pads():
+    from fempcb.layout.odb import _adopt_nets
+    lay = strip_board(20.0, 2.0)
+    lay.polygons[0].net = ""
+    _adopt_nets(lay)
+    assert lay.polygons[0].net == "V" and "1 of them" in lay.warnings[-1]
+
+
+def test_kicad_custom_pad_keeps_its_drawn_copper(tmp_path):
+    text = open(os.path.join(DATA, "mini_v7.kicad_pcb")).read()
+    old = '(pad "1" smd rect (at -0.8 0) (size 0.9 0.95) (layers "F.Cu" "F.Mask") (net 1 "VCC")'
+    assert old in text
+    new = ('(pad "1" smd custom (at -0.8 0) (size 0.9 0.95) (layers "F.Cu" "F.Mask") (net 1 "VCC") '
+           '(options (clearance outline) (anchor rect)) (primitives (gr_poly (pts (xy -3 -0.4) (xy 0 -0.4) '
+           '(xy 0 0.4) (xy -3 0.4)) (width 0) (fill yes)))')
+    path = tmp_path / "custom.kicad_pcb"
+    path.write_text(text.replace(old, new))
+    lay, ref = read_layout(str(path)), read_layout(os.path.join(DATA, "mini_v7.kicad_pcb"))
+    pad = lay.find_pads("R1.1")[0]
+    assert pad.shape == "rect" and pad.w == pytest.approx(0.9e-3)                       # the anchor
+    extra = [p for p in lay.polygons if p.net == "VCC" and len(p.points) == 4]
+    assert len(lay.polygons) == len(ref.polygons) + 1 and extra
+    assert np.ptp(extra[-1].points[:, 0]) == pytest.approx(3e-3)                       # the drawn 3 mm tab
+
+
 def test_unfilled_zone_warning(tmp_path):
     text = open(os.path.join(DATA, "mini_v7.kicad_pcb")).read()
     a = text.index("    (filled_polygon")
