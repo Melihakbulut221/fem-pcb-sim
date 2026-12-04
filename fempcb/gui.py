@@ -58,7 +58,9 @@ background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8p
 taken from the board: put in your real voltages, currents and powers.</div>
 <div class=row><select id=addnet disabled><option value="">add a rail…</option></select>
 <select id=addpart disabled><option value="">add a heat source…</option></select>
-<select id=addz disabled><option value="">add an impedance target…</option></select></div>
+<select id=addz disabled><option value="">add an impedance target…</option></select>
+<select id=addx disabled><option value="">add a check…</option><option value=ret>ground return of every rail</option>
+<option value=xt>crosstalk between neighbouring tracks</option><option value=warm>warm-up after power-on</option></select></div>
 <textarea id=proj spellcheck=false placeholder="open a board first"></textarea>
 <div class=row><button class=go id=run disabled>Run checks</button><button id=save disabled>Save project</button>
 <button id=dl disabled>Save report</button></div>
@@ -67,7 +69,7 @@ taken from the board: put in your real voltages, currents and powers.</div>
 <p>1. Open a KiCad, Altium, IPC-2581 or HyperLynx board.<br>2. Edit the project on the left: which pads feed each
 rail and which draw from it, how much the parts dissipate, which nets have an impedance target.<br>
 3. Run. The report shows voltage drop, current density and via current against limits, the board temperature,
-track impedance with reference-plane gaps, and plane impedance.</p>
+track impedance with reference-plane gaps, crosstalk between neighbouring tracks, and plane impedance.</p>
 <p>No board at hand? <button id=demo>Open the demo board</button></p></div>
 <iframe id=rep hidden></iframe></div></div>
 <script>
@@ -80,7 +82,7 @@ function opened(j){board=j.board;$('info').hidden=false;$('info').textContent=j.
  chips($('rails'),j.rails);chips($('nets'),j.nets);chips($('parts'),j.parts);
  $('proj').value=JSON.stringify(j.project,null,2);$('run').disabled=false;$('save').disabled=false;st('board loaded');
  fill($('addnet'),'add a rail…',j.rails.concat(j.nets.filter(n=>!j.rails.includes(n))));
- fill($('addpart'),'add a heat source…',j.parts);fill($('addz'),'add an impedance target…',j.routed);
+ fill($('addpart'),'add a heat source…',j.parts);$('addx').disabled=false;fill($('addz'),'add an impedance target…',j.routed);
  $('pic').hidden=false;$('pic').src='/api/layers.png?t='+Date.now()+'&board='+encodeURIComponent(board)}
 function fill(sel,label,items){sel.innerHTML='';[label].concat(items).forEach((n,i)=>{const o=document.createElement('option');
  o.value=i?n:'';o.textContent=n;sel.appendChild(o)});sel.disabled=false}
@@ -99,6 +101,13 @@ $('addz').onchange=e=>{const net=e.target.value;e.target.value='';if(!net)return
  const pair=/(_P|_N|\+|-|DP|DM|DN)$/i.test(net);
  edit(pj=>{pj.impedance=pj.impedance||{targets:[]};pj.impedance.targets=pj.impedance.targets||[];
   pj.impedance.targets.push(pair?{nets:net,zdiff:z,tolerance_percent:10}:{nets:net,z0:z,tolerance_percent:10})});st('target for '+net+' added')};
+$('addx').onchange=e=>{const k=e.target.value;e.target.value='';if(!k)return;
+ if(k=='ret')edit(pj=>{(pj.rails||[]).forEach(r=>{r['return']=true})});
+ if(k=='xt'){const t=parseFloat(prompt('Rise time of the signals (ps)','500'));if(!(t>0))return;
+  edit(pj=>{pj.crosstalk={rise_time_ps:t,max_percent:5}})}
+ if(k=='warm'){const t=parseFloat(prompt('How long after power-on (s)','600'));if(!(t>0))return;
+  edit(pj=>{pj.thermal=pj.thermal||{ambient_c:25,h_top:10,h_bot:10,emissivity:0.9,components:[]};pj.thermal.transient_s=t})}
+ st('added: see the project text')};
 async function openPath(p){st('reading…');try{opened(await api('/api/open',{method:'POST',body:JSON.stringify({path:p})}))}catch(e){st(e.message,1)}}
 async function upload(f){st('reading '+f.name+'…');try{const b=await f.arrayBuffer();
  opened(await api('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:b}))}catch(e){st(e.message,1)}}
