@@ -159,3 +159,41 @@ def fig_zscan(result, layout, target=None):
         ax.autoscale()
     fig.tight_layout()
     return _png(fig)
+
+
+def fig_pdn(result, target=None, f_max=None):
+    """|Z| of the power plane seen from each port."""
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(8.2, 4.4))
+    for name, z in result.z.items():
+        ax.loglog(result.freqs, np.abs(z), lw=1.6, label=f"at {name}")
+    w = 2 * np.pi * result.freqs
+    ax.loglog(result.freqs, 1 / (w * result.c_plane), color="0.6", lw=0.9, ls=":", label="bare plane capacitance")
+    if target:
+        x1 = f_max or result.freqs[-1]
+        ax.plot([result.freqs[0], x1], [target, target], color="tab:red", lw=1.2, ls="--", label="target")
+    lo = min(float(np.abs(z).min()) for z in result.z.values())
+    hi = max(float(np.abs(z).max()) for z in result.z.values())
+    ax.set_ylim(lo / 2, hi * 2)
+    ax.set_xlabel("frequency (Hz)")
+    ax.set_ylabel("|Z| (ohm)")
+    ax.set_title(f"{result.net}: impedance of the plane pair with {len(result.decaps)} capacitors", fontsize=10)
+    ax.grid(True, which="both", alpha=0.25)
+    ax.legend(fontsize=8)
+    return _png(fig)
+
+
+def fig_tolerance(result):
+    """Histogram of the impedance under manufacturing tolerances."""
+    plt = _plt()
+    fig, ax = plt.subplots(figsize=(6.4, 3.6))
+    ax.hist(result.samples, bins=60, color="tab:blue", alpha=0.8)
+    ax.axvline(result.nominal, color="k", lw=1.0, label="nominal")
+    if result.target is not None:
+        for sgn in (-1, 1):
+            ax.axvline(result.target * (1 + sgn * result.tolerance_percent / 100), color="tab:red", ls="--", lw=1.1,
+                       label="limits" if sgn < 0 else None)
+    ax.set_xlabel("impedance (ohm)")
+    ax.set_yticks([])
+    ax.legend(fontsize=8)
+    return _png(fig)

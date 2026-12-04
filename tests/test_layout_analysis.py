@@ -1,0 +1,367 @@
+"""Layout import/export and the layout-driven analyses."""
+import importlib.util
+import json
+import os
+import threading
+import urllib.request
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pytest
+
+from fempcb import presets
+from fempcb.boardthermal import ThermalAnalysis
+from fempcb.cli import main
+from fempcb.design import (impedance_on_layer, min_width_for_current, tolerance_analysis,
+                           width_for_impedance)
+from fempcb.layout import (Component, Layout, Pad, Polygon, StackLayer, Track, Via, read_layout,
+                           write_altium_ascii, write_layout)
+from fempcb.pdn import DCAnalysis
+from fempcb.planepair import PlaneCavity, parse_capacitance, plane_pair, port_at
+from fempcb.project import run_project, starter_project
+from fempcb.report import html_report, junit_xml
+from fempcb.zscan import ImpedanceScan
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEMO = os.path.join(HERE, "..", "examples", "demo")
+MM = 1e-3
+RHO = 1.724e-8
+
+
+def _demo_layout():
+    spec = importlib.util.spec_from_file_location("make_demo_board", os.path.join(DEMO, "make_demo_board.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.demo_board()
+
+
+@pytest.fixture(scope="module")
+def demo():
+    return _demo_layout()
+
+
+def rect(x0, y0, x1, y1):
+    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) * MM
+
+
+def strip_board(length=40.0, width=4.0, layers=1, t=35e-6):
+    """A copper strip with a pad at each end, on one or two layers joined by vias."""
+    lay = Layout("strip")
+    lay.stackup = [StackLayer("F.Cu", "copper", t), StackLayer("core", "dielectric", 1.5e-3, 4.4, 0.02),
+                   StackLayer("B.Cu", "copper", t)]
+    lay.outline = [rect(-5, -10, length + 5, 10)]
+    lay.polygons.append(Polygon("F.Cu", "V", rect(0, -width / 2, length, width / 2)))
+    for ref, x in (("A", 0.25), ("B", length - 0.25)):
+        c = Component(ref, "", "", x * MM, 0.0, 0.0, "top", ((x - 1) * MM, -2 * MM, (x + 1) * MM, 2 * MM))
+        p = Pad("V", ("F.Cu",), x * MM, 0.0, "rect", 0.5 * MM, width * MM, 0.0, 0.0, ref, "1")
+        c.pads.append(p)
+        lay.pads.append(p)
+        lay.components[ref] = c
+    return lay
+
+
+# ------------------------------------------------------------- file formats
+def _same_board(a, b):
+    assert a.copper_layers == b.copper_layers
+    assert sorted(a.nets) == sorted(b.nets)
+    assert len(a.tracks) == len(b.tracks)
+    assert len(a.vias) == len(b.vias)
+    assert len(a.pads) == len(b.pads)
+    assert abs(a.thickness - b.thickness) < 1e-6
+    assert np.allclose(a.bbox, b.bbox, atol=2e-6)
+
+
+def test_hyp_round_trip(demo, tmp_path):
+    path = str(tmp_path / "demo.hyp")
+    write_layout(demo, path)
+    back = read_layout(path)
+    _same_board(demo, back)
+    assert back.components["C3"].value == "4u7"
+    assert [round(l.eps_r, 2) for l in back.stackup if l.kind == "dielectric"] == [4.1, 4.5, 4.1]
+
+
+def test_altium_binary_round_trip(demo, tmp_path):
+    path = str(tmp_path / "demo.PcbDoc")
+    write_layout(demo, path)
+    with open(path, "rb") as fh:
+        assert fh.read(8) == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"      # OLE2 compound file
+    _same_board(demo, read_layout(path))
+
+
+def test_altium_ascii_round_trip(demo, tmp_path):
+    path = str(tmp_path / "demo_ascii.PcbDoc")
+    write_altium_ascii(demo, path)
+    _same_board(demo, read_layout(path))
+
+
+def test_formats_give_the_same_dc_answer(demo, tmp_path):
+    drops = []
+    for name in ("d.hyp", "d.PcbDoc"):
+        path = str(tmp_path / name)
+        write_layout(demo, path)
+        an = DCAnalysis(read_layout(path), "+3V3", pitch=0.25e-3)
+        an.add_source("U1.2", 3.3).add_sink("U2", 2.0).add_sink("U3", 1.0)
+        r = an.solve()
+        drops.append(r.v_max - r.worst_sink[1])
+    assert drops[0] > 1e-3
+    assert abs(drops[0] - drops[1]) < 0.03 * drops[0]
+
+
+def test_unknown_file_is_refused(tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_text("hello")
+    with pytest.raises(ValueError):
+        read_layout(str(path))
+
+
+def test_find_pads(demo):
+    assert len(demo.find_pads("U2", "+3V3")) == 2
+    assert demo.find_pads("U2.3")[0].net == "GND"
+    with pytest.raises(KeyError):
+        demo.find_pads("U99")
+
+
+# ------------------------------------------------------------------ DC drop
+def test_strip_resistance_matches_formula():
+    lay = strip_board(40.0, 4.0)
+    an = DCAnalysis(lay, "V", pitch=0.25e-3)
+    an.add_source("A", 1.0).add_sink("B", 2.0)
+    r = an.solve()
+    length = 40.0 - 0.5 - 0.5                 # between the facing pad edges
+    expect = 2.0 * RHO * length * MM / (4.0 * MM * 35e-6)
+    drop = r.v_max - r.sink_voltage["B"][0]
+    assert abs(drop - expect) < 0.03 * expect
+    assert abs(r.j_max - 2.0 / (4.0 * MM * 35e-6)) < 0.05 * r.j_max
+    assert abs(r.power - 2.0 * drop) < 0.03 * r.power
+    assert abs(sum(r.source_current.values()) - 2.0) < 1e-6
+
+
+def test_via_carries_the_current_between_layers():
+    lay = strip_board(20.0, 4.0)
+    lay.polygons[0] = Polygon("F.Cu", "V", rect(0, -2, 9, 2))            # top half
+    lay.polygons.append(Polygon("B.Cu", "V", rect(8, -2, 20, 2)))        # bottom half
+    lay.pads[1].layers = ("B.Cu",)
+    for y in (-1.0, 1.0):
+        lay.vias.append(Via("V", 8.5 * MM, y * MM, 0.8e-3, 0.4e-3, ("F.Cu", "B.Cu")))
+    an = DCAnalysis(lay, "V", pitch=0.25e-3)
+    an.add_source("A", 1.0).add_sink("B", 3.0)
+    r = an.solve()
+    assert len(r.vias) == 2
+    assert abs(sum(v.current for v in r.vias) - 3.0) < 0.02
+    assert abs(r.via_max - 1.5) < 0.1
+    barrel = RHO * 1.5e-3 / (np.pi * (0.4e-3 + 25e-6) * 25e-6)           # one barrel, ohms
+    assert 0.5 * barrel * 9 / 2 < r.power_vias < 2.0 * barrel * 9 / 2
+
+
+def test_island_is_reported():
+    lay = strip_board(20.0, 4.0)
+    lay.polygons.append(Polygon("F.Cu", "V", rect(0, 5, 5, 8)))
+    an = DCAnalysis(lay, "V", pitch=0.25e-3)
+    an.add_source("A", 1.0).add_sink("B", 1.0)
+    assert any("island" in w for w in an.solve().warnings)
+
+
+def test_sink_on_other_net_is_refused(demo):
+    an = DCAnalysis(demo, "+3V3")
+    with pytest.raises(KeyError):
+        an.add_sink("J1", 1.0)
+
+
+# ------------------------------------------------------------------ thermal
+def test_board_energy_balance_and_mean_temperature():
+    lay = strip_board(40.0, 4.0)
+    th = ThermalAnalysis(lay, pitch=0.5e-3, h_top=12.0, h_bot=8.0, t_amb=30.0)
+    th.set_power("A", 0.6)
+    r = th.solve()
+    assert abs(r.power_convected - 0.6) < 1e-6
+    area = 50e-3 * 20e-3
+    mean_rise = 0.6 / (20.0 * area)
+    top = r.temperature["F.Cu"]
+    assert abs(np.nanmean(top) - 30.0 - mean_rise) < 0.15 * mean_rise
+    assert r.components[0].junction > np.nanmean(top)
+
+
+def test_radiation_cools_and_balances():
+    lay = strip_board(40.0, 4.0)
+    a = ThermalAnalysis(lay, pitch=0.5e-3)
+    a.set_power("A", 0.6)
+    b = ThermalAnalysis(lay, pitch=0.5e-3, emissivity=0.9)
+    b.set_power("A", 0.6)
+    ra, rb = a.solve(), b.solve()
+    assert rb.t_max < ra.t_max - 3.0
+    assert rb.power_radiated > 0.1
+    assert abs(rb.power_convected + rb.power_radiated - 0.6) < 2e-3
+
+
+def test_edge_sink_takes_the_heat_and_junction_node():
+    lay = strip_board(40.0, 4.0)
+    th = ThermalAnalysis(lay, pitch=0.5e-3)
+    th.set_power("A", 1.0, theta_jb=10.0, limit=60.0)
+    th.add_edge_sink("left", 25.0)
+    r = th.solve()
+    c = r.components[0]
+    assert abs((c.junction - c.board) - 10.0) < 0.2            # all the heat crosses theta_jb
+    assert r.power_to_sinks > 0.1
+    assert abs(r.power_to_sinks + r.power_convected - 1.0) < 1e-6
+    assert c.ok == (c.junction <= 60.0)
+
+
+# ---------------------------------------------------------------- impedance
+def test_scan_matches_the_cross_section_solver(demo):
+    scan = ImpedanceScan(demo, nets=["CLK", "USB_*"]).run()
+    ref = presets.microstrip(0.2e-3, 0.11e-3, 4.1, 35e-6, 0.018).solve(refine=0.5)
+    clk = scan.nets["CLK"]
+    assert abs(clk.z_mean - ref.z0) < 0.03 * ref.z0
+    assert 2.0e-3 < clk.gap_length < 3.2e-3                    # two crossings of a 1.2 mm slot
+    usb = scan.nets["USB_P"]
+    assert usb.partner == "USB_N" and 80.0 < usb.z_diff < 105.0
+    assert usb.gap_length == 0.0 and usb.unreferenced == 0.0
+    assert 150e-12 < usb.delay < 300e-12
+
+
+def test_track_without_plane_is_unreferenced():
+    lay = strip_board(20.0, 4.0)
+    lay.tracks.append(Track("F.Cu", "SIG", 0, 6 * MM, 20 * MM, 6 * MM, 0.2e-3))
+    r = ImpedanceScan(lay, nets="SIG").run()
+    assert abs(r.nets["SIG"].unreferenced - 20e-3) < 1e-6
+    assert np.isnan(r.nets["SIG"].z_min)
+
+
+def test_width_for_impedance_and_tolerance(demo):
+    w, z = width_for_impedance(demo, "F.Cu", 50.0, refs=(None, "In1.Cu"))
+    assert abs(z - 50.0) < 0.2
+    assert abs(impedance_on_layer(demo, "F.Cu", w, refs=(None, "In1.Cu")) - z) < 1e-6
+    with pytest.raises(ValueError):
+        width_for_impedance(demo, "F.Cu", 200.0, refs=(None, "In1.Cu"))
+    t = tolerance_analysis(demo, "F.Cu", w, refs=(None, "In1.Cu"), target=50.0, samples=4000)
+    assert t.sensitivity["track width"] < 0 < t.sensitivity["dielectric height"]
+    assert t.sensitivity["permittivity"] < 0
+    assert t.p_low < 50.0 < t.p_high and 0.5 < t.yield_fraction <= 1.0
+    assert 0.2e-3 < min_width_for_current(1.0, 35e-6) < 0.5e-3
+
+
+# ---------------------------------------------------------- plane impedance
+def test_plane_cavity_capacitance_and_resonance():
+    a, b, d, er = 0.10, 0.08, 0.1e-3, 4.3
+    cav = PlaneCavity.rectangle(a, b, d, er, tand=0.0, h=2e-3, sigma=1e14)
+    cav.add_port("corner", 0.0, 0.0)
+    f10 = 299792458.0 / (2 * a * np.sqrt(er))
+    freqs = np.concatenate([[1e6], np.linspace(0.9 * f10, 1.1 * f10, 201)])
+    r = cav.solve(freqs)
+    assert abs(abs(r.z["corner"][0]) - 1 / (2 * np.pi * 1e6 * cav.c_plane)) < 1e-3 * abs(r.z["corner"][0])
+    peak = freqs[1:][np.argmax(np.abs(r.z["corner"][1:]))]
+    assert abs(peak - f10) < 0.01 * f10
+
+
+def test_decap_lowers_plane_impedance(demo):
+    assert parse_capacitance("4u7") == pytest.approx(4.7e-6)
+    assert parse_capacitance("100n") == pytest.approx(100e-9)
+    assert parse_capacitance("0.1uF") == pytest.approx(1e-7)
+    assert parse_capacitance("10k") is None
+    cav = plane_pair(demo, "+3V3")
+    port_at(cav, demo, "U2")
+    assert cav.layers == ("In2.Cu", "B.Cu") and len(cav.decaps) == 5
+    freqs = np.logspace(5, 8, 40)
+    with_caps = cav.solve(freqs)
+    cav.decaps = []
+    bare = cav.solve(freqs)
+    assert np.all(np.abs(with_caps.z["U2"]) < np.abs(bare.z["U2"]))
+    assert with_caps.peak("U2", f_max=1e7)[0] < 0.2
+
+
+# ------------------------------------------------------- project and report
+@pytest.fixture(scope="module")
+def demo_result():
+    return run_project(os.path.join(DEMO, "demo.fempcb.json"))
+
+
+def test_demo_project_finds_the_planted_faults(demo_result):
+    r = demo_result
+    failed = {(c.group, c.name) for c in r.failed}
+    assert ("rail +3V3", "current density") in failed
+    assert ("rail +3V3", "via current") in failed
+    assert ("impedance", "CLK length over a plane gap") in failed
+    status = {(c.group, c.name): c.status for c in r.checks}
+    assert status[("thermal", "hottest point of the board")] == "pass"
+    assert not r.passed and r.iterations >= 2
+    assert set(r.dc) == {"+3V3", "+5V"} and "+3V3" in r.pdn and "USB_P" in r.tolerance
+
+
+def test_reports(demo_result):
+    d = demo_result.to_dict()
+    json.dumps(d)                                             # serialisable
+    assert d["rails"]["+3V3"]["via_current_max_a"] > 1.0
+    assert d["thermal"]["power_in_w"] == pytest.approx(
+        d["thermal"]["power_convected_w"] + d["thermal"]["power_radiated_w"], rel=2e-3)
+    root = ET.fromstring(junit_xml(demo_result))
+    assert int(root.get("tests")) == len(demo_result.checks)
+    assert int(root.get("failures")) == len(demo_result.failed)
+    page = html_report(demo_result, figs={})
+    assert page.startswith("<!doctype html>") and "CLK length over a plane gap" in page
+    full = html_report(demo_result)
+    assert full.count("data:image/png;base64,") >= 5
+
+
+def test_starter_project_runs(demo):
+    proj = starter_project("demo_board.hyp", demo)
+    assert [r["net"] for r in proj["rails"]][:1] == ["+3V3"]
+    proj.pop("impedance", None)
+    res = run_project(proj, layout=demo)
+    assert res.dc and res.thermal is not None
+
+
+def test_bad_project_is_explained(demo):
+    with pytest.raises(KeyError):
+        run_project({"board": "x", "rails": [{"net": "NOPE", "sources": [], "sinks": []}]}, layout=demo)
+
+
+# ---------------------------------------------------------------------- CLI
+def test_cli_board_commands(tmp_path, capsys):
+    assert main(["demo", str(tmp_path)]) == 0
+    board = str(tmp_path / "demo_board.hyp")
+    assert main(["info", board, "--nets"]) == 0
+    assert "likely power rails: +3V3" in capsys.readouterr().out
+    assert main(["dcdrop", board, "--net", "+3V3", "--source", "U1.2=3.3", "--sink", "U2=2"]) == 0
+    assert "delivers 2.000 A" in capsys.readouterr().out
+    assert main(["dcdrop", board, "--net", "NOPE", "--source", "U1.2=3.3", "--sink", "U2=2"]) == 2
+    assert main(["heat", board, "--power", "U2=1.0", "--plot", str(tmp_path / "t.png")]) == 0
+    assert (tmp_path / "t.png").stat().st_size > 5000
+    assert main(["zscan", board, "--nets", "USB_*", "--csv", str(tmp_path / "z.csv")]) == 0
+    assert "USB_P" in (tmp_path / "z.csv").read_text()
+    assert main(["synth", board, "--layer", "In2.Cu", "--z0", "50"]) == 0
+    assert main(["convert", board, str(tmp_path / "out.PcbDoc")]) == 0
+    assert main(["init", str(tmp_path / "out.PcbDoc"), "-o", str(tmp_path / "p.json")]) == 0
+    capsys.readouterr()
+
+
+def test_cli_run_exit_code_and_outputs(tmp_path):
+    main(["demo", str(tmp_path)])
+    proj = json.loads((tmp_path / "demo.fempcb.json").read_text())
+    proj.pop("pdn"), proj.pop("impedance")
+    (tmp_path / "p.json").write_text(json.dumps(proj))
+    code = main(["run", str(tmp_path / "p.json"), "--json", str(tmp_path / "r.json"),
+                 "--junit", str(tmp_path / "r.xml")])
+    assert code == 1                                          # the demo has faults
+    assert (tmp_path / "p.html").stat().st_size > 50_000
+    proj["limits"].update(current_density_a_mm2=100.0, via_current_a=5.0)
+    (tmp_path / "p.json").write_text(json.dumps(proj))
+    assert main(["run", str(tmp_path / "p.json"), "--no-report"]) == 0
+
+
+# ---------------------------------------------------------------------- GUI
+def test_gui_serves_and_opens_the_demo():
+    from fempcb.gui import make_server
+    srv = make_server()
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        page = urllib.request.urlopen(base + "/").read().decode()
+        assert "Run checks" in page
+        req = urllib.request.Request(base + "/api/open", data=json.dumps({"path": "__demo__"}).encode())
+        out = json.loads(urllib.request.urlopen(req).read())
+        assert "+3V3" in out["rails"] and out["project"]["rails"]
+        req = urllib.request.Request(base + "/api/open", data=json.dumps({"path": "/no/such.kicad_pcb"}).encode())
+        assert "error" in json.loads(urllib.request.urlopen(req).read())
+    finally:
+        srv.shutdown()
+        srv.server_close()

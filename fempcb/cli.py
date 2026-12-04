@@ -99,6 +99,29 @@ def _layout_parsers(sub):
     p.add_argument("--limit", type=int, default=25, help="rows to print")
     p.add_argument("--plot", help="PNG of the tracks coloured by impedance")
     p.add_argument("--csv", help="CSV with every net")
+    p = sub.add_parser("pdnz", help="impedance of a power plane with its decoupling capacitors")
+    p.add_argument("board")
+    p.add_argument("--net", required=True)
+    p.add_argument("--port", action="append", required=True, help="part or pad that looks into the plane")
+    p.add_argument("--ground", help="ground net (default: found by name)")
+    p.add_argument("--fmin", type=float, default=1e5)
+    p.add_argument("--fmax", type=float, default=2e9)
+    p.add_argument("--esl", type=float, default=0.8, help="capacitor loop inductance, nH")
+    p.add_argument("--esr", type=float, default=15.0, help="capacitor series resistance, mohm")
+    p.add_argument("--target", type=float, help="target impedance in mohm, drawn on the plot")
+    p.add_argument("--plot", help="PNG of |Z| against frequency")
+    p = sub.add_parser("synth", help="track width for a target impedance on the board's stackup")
+    p.add_argument("board")
+    p.add_argument("--layer", required=True)
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--z0", type=float, help="single-ended target, ohm")
+    g.add_argument("--zdiff", type=float, help="differential target, ohm (needs --gap)")
+    p.add_argument("--gap", type=float, help="edge-to-edge gap of the pair, mm")
+    p.add_argument("--width", type=float, help="analyse this width in mm instead of solving for it")
+    p.add_argument("--tolerance", action="store_true", help="also give the manufacturing spread")
+    p.add_argument("--tol-percent", type=float, default=10.0, help="impedance tolerance for the yield")
+    p = sub.add_parser("demo", help="copy the demo board and its project into a folder")
+    p.add_argument("folder", nargs="?", default=".")
     p = sub.add_parser("gui", help="open the browser interface")
     p.add_argument("board", nargs="?", help="board or project file to open")
     p.add_argument("--port", type=int, default=0)
@@ -229,13 +252,65 @@ def _cmd_zscan(a):
     return 0
 
 
+def _cmd_pdnz(a):
+    from .layout import read_layout
+    from .planepair import plane_pair, port_at
+    lay = read_layout(a.board)
+    cav = plane_pair(lay, a.net, a.ground, default_esr=a.esr * 1e-3, default_esl=a.esl * 1e-9)
+    for port in a.port:
+        port_at(cav, lay, port)
+    r = cav.solve(np.logspace(np.log10(a.fmin), np.log10(a.fmax), 200))
+    print(r.summary())
+    if a.plot:
+        from . import viz
+        with open(a.plot, "wb") as fh:
+            fh.write(viz.fig_pdn(r, a.target * 1e-3 if a.target else None))
+        print(f"wrote {a.plot}")
+    return 0
+
+
+def _cmd_synth(a):
+    from .design import impedance_on_layer, reference_layers, tolerance_analysis, width_for_impedance
+    from .layout import read_layout
+    lay = read_layout(a.board)
+    if a.zdiff is not None and a.gap is None:
+        raise ValueError("--zdiff needs --gap")
+    gap = a.gap * MM if a.zdiff is not None else None
+    target = a.zdiff if a.zdiff is not None else a.z0
+    up, down = reference_layers(lay, a.layer)
+    print(f"{a.layer}: reference planes assumed on {' and '.join(r for r in (up, down) if r)}")
+    if a.width:
+        w = a.width * MM
+        z = impedance_on_layer(lay, a.layer, w, gap)
+    else:
+        w, z = width_for_impedance(lay, a.layer, target, gap)
+    kind = "Zdiff" if gap is not None else "Z0"
+    print(f"width {w / MM:.4f} mm ({w / 25.4e-6:.2f} mil)" + (f", gap {a.gap:g} mm" if gap else "")
+          + f": {kind} = {z:.2f} ohm")
+    if a.tolerance:
+        print(tolerance_analysis(lay, a.layer, w, gap, target=target, tolerance_percent=a.tol_percent).summary())
+    return 0
+
+
+def _cmd_demo(a):
+    import shutil
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+    os.makedirs(a.folder, exist_ok=True)
+    for name in ("demo_board.hyp", "demo.fempcb.json"):
+        shutil.copyfile(os.path.join(src, name), os.path.join(a.folder, name))
+    proj = os.path.join(a.folder, "demo.fempcb.json")
+    print(f"wrote demo_board.hyp and demo.fempcb.json to {a.folder}\ntry:  fempcb run {proj} --open")
+    return 0
+
+
 def _cmd_gui(a):
     from .gui import serve
     return serve(a.board, port=a.port, open_browser=not a.no_browser)
 
 
 _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
-                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui}
+                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz,
+                "synth": _cmd_synth, "demo": _cmd_demo}
 
 
 def main(argv=None):

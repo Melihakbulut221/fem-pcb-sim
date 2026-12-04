@@ -61,6 +61,10 @@ def demo_board():
                              ("3", "CLK", -2.9, -4, 0.8, 0.3)], "radio")
     part("J2", 6, 12, 6, 8, [("1", "USB_P", 3.3, 0.3, 0.8, 0.3), ("2", "USB_N", 3.3, -0.3, 0.8, 0.3),
                             ("3", "GND", 0, -3, 3, 1)], "USB")
+    for k, (x, y, val) in enumerate(((33, 33.5, "100n"), (43, 33.5, "100n"), (46, 33.5, "4u7"),
+                                     (52, 34.2, "100n"), (26, 33.5, "10u")), start=1):
+        part(f"C{k}", x, y, 1.6, 0.8, [("1", "+3V3", -0.5, 0, 0.5, 0.6), ("2", "GND", 0.5, 0, 0.5, 0.6)], val)
+    lay.polygons.append(Polygon("F.Cu", "+3V3", rect(23.5, 32.5, 26.5, 34)))
     lay.tracks.append(Track("F.Cu", "+5V", 4 * MM, 32 * MM, 11.5 * MM, 30 * MM, 1.5e-3))
 
     # vias that tie the top 3.3 V shape to the inner pour, and ground stitching
@@ -85,6 +89,8 @@ def demo_board():
 
 
 if __name__ == "__main__":
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo_board.hyp")
-    write_layout(demo_board(), out)
-    print(f"wrote {out}")
+    here = os.path.dirname(os.path.abspath(__file__))
+    for out in (os.path.join(here, "demo_board.hyp"),
+                os.path.join(here, "..", "..", "fempcb", "data", "demo_board.hyp")):   # copy shipped in the wheel
+        write_layout(demo_board(), out)
+        print(f"wrote {os.path.normpath(out)}")

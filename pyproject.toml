@@ -21,5 +21,8 @@ fempcb = "fempcb.cli:main"
 [tool.setuptools]
 packages = ["fempcb", "fempcb.layout"]
 
+[tool.setuptools.package-data]
+fempcb = ["data/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -19,6 +19,7 @@ temperatures degrees Celsius.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -77,6 +78,8 @@ class ProjectResult:
     dc: dict = field(default_factory=dict, repr=False)       # net -> DCNetResult
     thermal: object = field(default=None, repr=False)
     zscan: object = field(default=None, repr=False)
+    pdn: dict = field(default_factory=dict, repr=False)      # net -> (PlaneZResult, spec)
+    tolerance: dict = field(default_factory=dict, repr=False)  # net -> ToleranceResult
     checks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     timings: dict = field(default_factory=dict)
@@ -113,7 +116,21 @@ class ProjectResult:
              "layout": {"copper_layers": lay.copper_layers, "thickness_mm": lay.thickness / MM,
                         "nets": len(lay.nets), "tracks": len(lay.tracks), "vias": len(lay.vias),
                         "components": len(lay.components)},
-             "rails": {}, "thermal": None, "impedance": None}
+             "rails": {}, "thermal": None, "impedance": None, "plane_impedance": {}, "tolerance": {}}
+        for net, (r, spec) in self.pdn.items():
+            d["plane_impedance"][net] = {
+                "layers": list(r.layers), "separation_um": r.separation * 1e6, "eps_r": r.eps_r,
+                "area_cm2": r.area * 1e4, "plane_capacitance_nf": r.c_plane * 1e9,
+                "decaps": [{"ref": c.name, "c_f": c.c, "esr_ohm": c.esr, "esl_h": c.esl} for c in r.decaps],
+                "frequency_hz": [float(f) for f in r.freqs],
+                "z_ohm": {k: [float(abs(v)) for v in z] for k, z in r.z.items()},
+                "anti_resonances": {k: [{"f_hz": f, "z_ohm": z} for f, z in r.resonances(k)] for k in r.z}}
+        for net, t in self.tolerance.items():
+            d["tolerance"][net] = {"layer": t.layer, "width_um": t.width * 1e6,
+                                   "gap_um": None if t.gap is None else t.gap * 1e6,
+                                   "nominal": t.nominal, "mean": t.mean, "sigma": t.sigma,
+                                   "low_3sigma": t.p_low, "high_3sigma": t.p_high, "target": t.target,
+                                   "yield": t.yield_fraction, "sensitivity_ohm": t.sensitivity}
         for net, r in self.dc.items():
             x = r.j_max_location()
             d["rails"][net] = {
@@ -301,7 +318,6 @@ def run_project(proj, layout=None, progress=None):
                                  min_length=zp.get("min_length_mm", 0.2) * MM)
             res.zscan = scan.run()
             lim = _limits(proj, zp.get("limits"))
-            import fnmatch
             for t in targets:
                 tp_ = [t["nets"]] if isinstance(t["nets"], str) else t["nets"]
                 tol = t.get("tolerance_percent", lim["impedance_tolerance_percent"])
@@ -333,7 +349,60 @@ def run_project(proj, layout=None, progress=None):
                         _check(res.checks, "impedance", f"{n.net} length over a plane gap",
                                n.gap_length / MM, lim["max_plane_gap_mm"], "mm")
             res.warnings += list(res.zscan.warnings)
+            for t in targets:                       # manufacturing spread, when asked for
+                if t.get("yield_min_percent") is None and not t.get("tolerances"):
+                    continue
+                from .design import tolerance_analysis
+                tp_ = [t["nets"]] if isinstance(t["nets"], str) else t["nets"]
+                hit = [n for n in res.zscan.nets.values()
+                       if any(fnmatch.fnmatchcase(n.net, p) for p in tp_) and n.geometry]
+                want_diff = t.get("zdiff") is not None
+                hit = [n for n in hit if (n.geometry[2] is not None) == want_diff]
+                if not hit:
+                    continue
+                n = max(hit, key=lambda q: q.length)
+                layer, width, gap, refs = n.geometry
+                say(f"tolerance analysis of {n.net}")
+                tr = tolerance_analysis(layout, layer, width, gap, refs,
+                                        t.get("tolerances") if isinstance(t.get("tolerances"), dict) else None,
+                                        target=t.get("zdiff") if want_diff else t.get("z0"),
+                                        tolerance_percent=t.get("tolerance_percent",
+                                                                lim["impedance_tolerance_percent"]))
+                res.tolerance[n.net] = tr
+                _check(res.checks, "impedance", f"{n.net} manufacturing yield", 100 * tr.yield_fraction,
+                       t.get("yield_min_percent"), "%",
+                       f"3-sigma range {tr.p_low:.1f} .. {tr.p_high:.1f} ohm on {layer}", lower=True)
         res.timings["impedance"] = time.time() - t0
+
+    # ---- plane impedance
+    if proj.get("pdn"):
+        from .planepair import plane_pair, port_at
+        t0 = time.time()
+        for spec in proj["pdn"]:
+            say(f"plane impedance of {spec['net']}")
+            cav = plane_pair(layout, spec["net"], spec.get("ground"),
+                             default_esr=spec.get("default_esr_mohm", 15.0) * 1e-3,
+                             default_esl=spec.get("default_esl_nh", 0.8) * 1e-9,
+                             decap_values=spec.get("decaps"))
+            ports = spec.get("port") or spec.get("ports")
+            for port in ([ports] if isinstance(ports, str) else ports):
+                port_at(cav, layout, port)
+            f_lo, f_hi = spec.get("f_min_hz", 1e5), spec.get("f_max_hz", 1e9)
+            r = cav.solve(np.logspace(np.log10(f_lo), np.log10(max(f_hi, 2e9)), spec.get("points", 180)))
+            res.pdn[spec["net"]] = (r, spec)
+            target = spec.get("target_mohm")
+            if target is None and spec.get("transient_a"):
+                rail_v = next((s["voltage"] for rl in proj.get("rails") or [] if rl["net"] == spec["net"]
+                               for s in rl.get("sources") or []), None)
+                if rail_v:
+                    target = 1e3 * rail_v * spec.get("ripple_percent", 5.0) / 100 / spec["transient_a"]
+                    spec["target_mohm"] = target
+            for port in r.z:
+                zmax, f = r.peak(port, f_max=f_hi, f_min=f_lo)
+                _check(res.checks, f"plane impedance {spec['net']}", f"|Z| at {port} up to {f_hi / 1e6:g} MHz",
+                       zmax * 1e3, target, "mohm", f"worst at {f / 1e6:.3g} MHz")
+            res.warnings += [f"{spec['net']}: {w}" for w in r.warnings]
+        res.timings["plane impedance"] = time.time() - t0
     return res
 
 

@@ -55,12 +55,13 @@ def _img(png, alt):
             f'src="data:image/png;base64,{base64.b64encode(png).decode()}"></div>')
 
 
-def _checks_table(checks):
-    rows = ["<table><tr><th></th><th>check</th><th class=n>value</th><th class=n>limit</th><th>note</th></tr>"]
+def _checks_table(checks, group=False):
+    rows = ["<table><tr><th></th>" + ("<th>where</th>" if group else "") + "<th>check</th><th class=n>value</th><th class=n>limit</th><th>note</th></tr>"]
     for c in checks:
         val = _num(c.value) + (f" {_e(c.unit)}" if c.value is not None else "")
         lim = "" if c.limit is None else f"{c.limit:g} {_e(c.unit)}"
-        rows.append(f'<tr><td><span class="b {c.status}">{c.status.upper()}</span></td><td>{_e(c.name)}</td>'
+        rows.append(f'<tr><td><span class="b {c.status}">{c.status.upper()}</span></td>'
+                    + (f"<td>{_e(c.group)}</td>" if group else "") + f'<td>{_e(c.name)}</td>'
                     f"<td class=n>{val}</td><td class=n>{lim}</td><td class=mute>{_e(c.detail)}</td></tr>")
     rows.append("</table>")
     return "".join(rows)
@@ -85,6 +86,11 @@ def figures(result):
         out["thermal"] = viz.fig_thermal(result.thermal, lay)
     if result.zscan is not None and result.zscan.segments:
         out["impedance"] = viz.fig_zscan(result.zscan, lay)
+    for net, (r, spec) in result.pdn.items():
+        tgt = spec.get("target_mohm")
+        out[f"pdn_{net}"] = viz.fig_pdn(r, tgt * 1e-3 if tgt else None, spec.get("f_max_hz"))
+    for net, t in result.tolerance.items():
+        out[f"tol_{net}"] = viz.fig_tolerance(t)
     return out
 
 
@@ -111,7 +117,7 @@ def html_report(result, figs=None):
          f"<div class=tile><b>{len(lay.copper_layers)}</b><span>copper layers</span></div>"
          f"<div class=tile><b>{len(lay.nets)}</b><span>nets</span></div></div></div>"]
     if result.failed:
-        p.append("<div class=card><h3>What fails</h3>" + _checks_table(result.failed) + "</div>")
+        p.append("<div class=card><h3>What fails</h3>" + _checks_table(result.failed, group=True) + "</div>")
 
     groups = []
     for c in result.checks:
@@ -192,6 +198,47 @@ def html_report(result, figs=None):
             p.append(f"<p class=mute>Longest 60 of {len(z.nets)} nets shown; the JSON output has all of them.</p>")
         if "impedance" in figs:
             p.append(_img(figs["impedance"], "track impedance"))
+        p.append("</div>")
+
+    for net, (r, spec) in result.pdn.items():
+        p.append(f"<h2>Rail {_e(net)}: plane impedance</h2><div class=card>")
+        p.append(_checks_table([c for c in result.checks if c.group == f"plane impedance {net}"]))
+        p.append(f"<p class=mute>{_e(r.layers[0])} over {_e(r.layers[1])}: {r.area * 1e4:.2f} cm², "
+                 f"{r.separation * 1e6:.0f} µm apart, εr {r.eps_r:.2f}, plane capacitance "
+                 f"{r.c_plane * 1e9:.2f} nF, {len(r.decaps)} decoupling capacitors.</p>")
+        if f"pdn_{net}" in figs:
+            p.append(_img(figs[f"pdn_{net}"], f"plane impedance of {net}"))
+        rows = [(port, f, z) for port in r.z for f, z in r.resonances(port)[:6]]
+        if rows:
+            p.append("<h3>Anti-resonances</h3><table><tr><th>port</th><th class=n>frequency (MHz)</th>"
+                     "<th class=n>|Z| (mΩ)</th></tr>")
+            for port, f, z in rows:
+                p.append(f"<tr><td>{_e(port)}</td><td class=n>{f / 1e6:.3f}</td><td class=n>{z * 1e3:.1f}</td></tr>")
+            p.append("</table>")
+        if r.decaps:
+            p.append("<h3>Capacitors in the model</h3><table><tr><th>part</th><th class=n>C</th>"
+                     "<th class=n>ESR (mΩ)</th><th class=n>ESL (nH)</th><th class=n>self-resonance (MHz)</th></tr>")
+            for c in r.decaps[:40]:
+                cv = f"{c.c * 1e6:g} µF" if c.c >= 1e-6 else f"{c.c * 1e9:g} nF"
+                p.append(f"<tr><td>{_e(c.name)}</td><td class=n>{cv}</td><td class=n>{c.esr * 1e3:g}</td>"
+                         f"<td class=n>{c.esl * 1e9:g}</td><td class=n>{c.srf / 1e6:.2f}</td></tr>")
+            p.append("</table>")
+        p.append("</div>")
+
+    for net, t in result.tolerance.items():
+        kind = "Zdiff" if t.gap is not None else "Z0"
+        p.append(f"<h2>{_e(net)}: impedance under manufacturing tolerances</h2><div class=card>"
+                 f"<p>{kind} on {_e(t.layer)}, width {t.width * 1e6:.0f} µm"
+                 + (f", gap {t.gap * 1e6:.0f} µm" if t.gap is not None else "")
+                 + f": nominal {t.nominal:.1f} Ω, 3-sigma range {t.p_low:.1f} … {t.p_high:.1f} Ω"
+                 + (f", {100 * t.yield_fraction:.2f} % of boards inside {t.target:g} Ω ± {t.tolerance_percent:g} %"
+                    if t.yield_fraction is not None else "") + ".</p>"
+                 "<table><tr><th>parameter at its +3 sigma limit</th><th class=n>change (Ω)</th></tr>")
+        for k, v in sorted(t.sensitivity.items(), key=lambda q: -abs(q[1])):
+            p.append(f"<tr><td>{_e(k)}</td><td class=n>{v:+.2f}</td></tr>")
+        p.append("</table>")
+        if f"tol_{net}" in figs:
+            p.append(_img(figs[f"tol_{net}"], "impedance distribution"))
         p.append("</div>")
 
     p.append("<h2>Board</h2><div class=card><table><tr><th>layer</th><th>kind</th><th class=n>thickness (µm)</th>"

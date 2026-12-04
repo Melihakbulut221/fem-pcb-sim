@@ -35,6 +35,7 @@ class SegmentZ:
     x: float = 0.0
     y: float = 0.0
     gap_len: float = 0.0    # metres of this segment over the gap
+    refs: tuple = (None, None)
 
 
 @dataclass
@@ -51,6 +52,7 @@ class NetZ:
     widths: list
     z_diff: float = None
     partner: str = None
+    geometry: tuple = None  # (layer, width, gap or None, (ref above, ref below)) of the main run
 
     def within(self, target, tol_percent):
         lo, hi = target * (1 - tol_percent / 100), target * (1 + tol_percent / 100)
@@ -243,7 +245,7 @@ class ImpedanceScan:
             gap_len = float(miss.mean() * t.length) if miss.any() else 0.0
             kind = "stripline" if (up and down) else "microstrip"
             segments.append(SegmentZ(t.net, t.layer, t.width, t.length, kind, tl.z0, tl.eps_eff,
-                                     gap_len > 0, *mid, gap_len=gap_len))
+                                     gap_len > 0, *mid, gap_len=gap_len, refs=(up, down)))
 
         nets = {}
         c0 = 299792458.0
@@ -261,10 +263,12 @@ class ImpedanceScan:
             else:
                 zmin = zmax = zmean = np.nan
                 delay = 0.0
+            main = max(ref, key=lambda q: q.length) if ref else None
             out[net] = NetZ(net, total, zmin, zmax, zmean, delay,
                             sum(s.length for s in segs if s.kind == "none"),
                             sum(s.gap_len for s in segs),
-                            sorted({s.layer for s in segs}), sorted({round(s.width, 7) for s in segs}))
+                            sorted({s.layer for s in segs}), sorted({round(s.width, 7) for s in segs}),
+                            geometry=(main.layer, main.width, None, main.refs) if main else None)
         self._pairs(out, nets, cover, grid, copper)
         if not segments:
             warnings.append("no track segments matched")
@@ -313,3 +317,4 @@ class ImpedanceScan:
             for pol, other in (("p", "n"), ("n", "p")):
                 out[d[pol]].z_diff = zd
                 out[d[pol]].partner = d[other]
+                out[d[pol]].geometry = (s.layer, s.width, round(gap, 6), s.refs)
