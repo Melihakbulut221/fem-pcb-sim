@@ -95,6 +95,12 @@ def _layout_parsers(sub):
                    help="edge clamped to a chassis, e.g. left=40 (repeatable)")
     p.add_argument("--pitch", type=float, help="raster pitch, mm")
     p.add_argument("--plot", help="PNG of the temperature maps")
+    p = sub.add_parser("props", help="copper coverage and equivalent thermal conductivity of a board, "
+                                     "for a compact board in an airflow (CFD) model")
+    p.add_argument("board")
+    p.add_argument("--pitch", type=float, help="raster pitch in mm (default: automatic)")
+    p.add_argument("--k-dielectric", type=float, default=0.3, help="laminate conductivity, W/m/K (default 0.3)")
+    p.add_argument("--json", help="also write the numbers to this file")
     p = sub.add_parser("zscan", help="impedance of the routed tracks of a board")
     p.add_argument("board")
     p.add_argument("--nets", action="append", help="net name pattern, e.g. 'USB_*' (repeatable)")
@@ -306,6 +312,30 @@ def _cmd_dcdrop(a):
     return 0
 
 
+def _cmd_props(a):
+    from .boardthermal import board_properties
+    from .layout import read_layout
+    lay = read_layout(a.board)
+    pr = board_properties(lay, a.pitch * MM if a.pitch else None, k_dielectric=a.k_dielectric)
+    print(f"{lay.name or os.path.basename(a.board)}: {pr['area'] * 1e4:.1f} cm2, {pr['thickness'] * 1e3:.2f} mm "
+          f"of copper and laminate, raster {pr['pitch'] * 1e3:.2f} mm")
+    print(f"{'layer':<16}{'thickness':>12}{'copper':>9}{'k in plane':>13}")
+    for q in pr["layers"]:
+        cov = f"{100 * q['coverage']:.0f} %" if q["kind"] == "copper" else ""
+        print(f"{q['name'][:15]:<16}{q['thickness'] * 1e6:>9.0f} um{cov:>9}{q['k_inplane']:>9.1f} W/mK")
+    print(f"whole board, in the plane:   {pr['k_inplane']:.1f} W/mK")
+    print(f"whole board, through it:     {pr['k_through']:.2f} W/mK "
+          f"({pr['k_through_no_vias']:.2f} without the {100 * pr['via_copper_fraction']:.2f} % of barrel copper)")
+    print("copper 390 W/mK, laminate %g W/mK; layers side by side in the plane, in series through the board"
+          % a.k_dielectric)
+    for w in lay.warnings:
+        print(f"warning: {w}")
+    if a.json:
+        with open(a.json, "w") as f:
+            json.dump(pr, f, indent=1)
+        print(f"wrote {a.json}")
+
+
 def _cmd_heat(a):
     from .boardthermal import ThermalAnalysis, forced_convection_h
     from .layout import read_layout
@@ -514,7 +544,7 @@ def _cmd_gui(a):
 
 
 _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
-                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk, "match": _cmd_match, "clearance": _cmd_clearance, "retvia": _cmd_retvia,
+                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "props": _cmd_props, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk, "match": _cmd_match, "clearance": _cmd_clearance, "retvia": _cmd_retvia,
                 "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare, "netsp": _cmd_netsp}
 
 

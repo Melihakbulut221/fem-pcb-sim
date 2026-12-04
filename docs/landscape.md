@@ -47,7 +47,11 @@ artwork; and fully explicit copper. fempcb uses the third (a map per layer
 from the rasterised copper). Their component models are the two-resistor
 model (θJC, θJB) and DELPHI networks; fempcb implements the two-resistor
 model. What they have and fempcb does not is the air: fempcb takes convection
-coefficients as inputs and cannot predict the flow in an enclosure.
+coefficients as inputs and cannot predict the flow in an enclosure. For
+the first two levels it hands over the numbers instead: `fempcb props`
+prints the copper coverage and conductivity of each layer and the
+equivalent conductivity of the whole board along and through it, ready to
+type into a compact board of an airflow model.
 
 **Ansys SIwave / Icepak, Cadence Sigrity / Celsius, Keysight PIPro, Altium's
 PDN Analyzer, Zuken, Polar Si9000.** The same questions with different

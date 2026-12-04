@@ -528,6 +528,44 @@ class ThermalAnalysis:
         return out
 
 
+def board_properties(layout, pitch=None, k_copper=390.0, k_dielectric=0.3, plating=25e-6):
+    """The board as a compact block for an airflow (CFD) model: copper
+    coverage and in-plane conductivity of each layer, and the conductivity of
+    the whole board along and through it.
+
+    In the plane the layers conduct side by side (thickness-weighted mean);
+    through the board they are in series, with the via barrels as a parallel
+    path.  Returns a dict with ``layers`` (name, kind, thickness, coverage,
+    k_inplane), ``thickness``, ``area``, ``k_inplane``, ``k_through``,
+    ``k_through_no_vias`` and ``via_copper_fraction``; SI units.
+    """
+    from .pdn import auto_pitch
+    grid = Grid.for_layout(layout, pitch or auto_pitch(layout))
+    board = raster_outline(layout, grid)
+    if not board.any():
+        raise ValueError("board outline is empty at this pitch")
+    area = float(board.sum()) * grid.pitch ** 2
+    layers = []
+    for l in layout.stackup:
+        if l.kind == "copper":
+            f = float(raster_layer(layout, l.name, grid)[board].mean())
+            k = k_copper * f + k_dielectric * (1.0 - f)
+        elif l.kind == "dielectric":
+            f, k = 0.0, k_dielectric
+        else:
+            continue
+        layers.append({"name": l.name, "kind": l.kind, "thickness": l.thickness, "coverage": f, "k_inplane": k})
+    t = sum(q["thickness"] for q in layers)
+    k_in = sum(q["k_inplane"] * q["thickness"] for q in layers) / t
+    k_series = t / sum(q["thickness"] / q["k_inplane"] for q in layers)
+    barrels = sum(np.pi * max(v.drill - plating, plating) * plating for v in layout.vias if v.drill > 0)
+    barrels += sum(np.pi * max(p.drill - plating, plating) * plating for p in layout.pads if p.drill > 0)
+    phi = min(barrels / area, 0.5)
+    return {"layers": layers, "thickness": t, "area": area, "k_inplane": k_in,
+            "k_through": k_series * (1.0 - phi) + k_copper * phi, "k_through_no_vias": k_series,
+            "via_copper_fraction": phi, "pitch": grid.pitch}
+
+
 def solve_board_electrothermal(dc_analyses, thermal, tol=0.05, max_iter=25):
     """Iterate DC drop and temperature until they agree.
 

@@ -1821,3 +1821,19 @@ def test_part_off_the_board_is_named():
     assert any("U9" in w and "off the board" in w for w in r.warnings)
     assert not any("U1" in w for w in r.warnings)
     assert abs(r.power_convected - 1.0) < 1e-6             # the heat is not lost
+
+
+def test_board_properties_match_the_layer_sums():
+    """Two full copper sheets on 1.5 mm of laminate: side by side in the
+    plane, in series through the board."""
+    from fempcb.boardthermal import board_properties
+    pr = board_properties(_poured(40e-3, 30e-3), pitch=1e-3)
+    t = 70e-6 + 1.5e-3
+    assert abs(pr["area"] - 12e-4) < 1e-9 and abs(pr["thickness"] - t) < 1e-12
+    assert [round(q["coverage"], 6) for q in pr["layers"]] == [1.0, 0.0, 1.0]
+    assert abs(pr["k_inplane"] - (390 * 70e-6 + 0.3 * 1.5e-3) / t) < 1e-9
+    assert abs(pr["k_through"] - t / (70e-6 / 390 + 1.5e-3 / 0.3)) < 1e-9
+    half = board_properties(_poured(40e-3, 30e-3, top_only=True), pitch=1e-3)
+    assert half["layers"][2]["coverage"] == 0.0 and half["k_inplane"] < 0.55 * pr["k_inplane"]
+    from fempcb.cli import main
+    assert main(["props", os.path.join(os.path.dirname(__file__), "..", "examples", "demo", "demo_board.hyp")]) in (0, None)

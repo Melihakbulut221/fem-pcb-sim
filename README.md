@@ -171,6 +171,7 @@ board looks like before any number is filled in. The project format is described
 | `fempcb clearance board --net VBUS=400 --others 0` | spacing of high-voltage nets against IPC-2221B |
 | `fempcb match board --nets 'DDR_DQ*' --max-skew 10` | delay of each net of a group and the spread between them |
 | `fempcb pdnz board --net +3V3 --port U1` | plane impedance with the capacitors on the net |
+| `fempcb props board` | copper coverage of each layer and the board's equivalent thermal conductivity along and through it, the numbers a compact board in an airflow (CFD) model wants |
 | `fempcb compare old.json new.json` | what changed between two runs (two board revisions); exit code 1 if a check got worse |
 | `fempcb convert board out.hyp` | write HyperLynx `.hyp` or Altium `.PcbDoc` |
 | `fempcb microstrip`, `fempcb stripline` | a single cross-section: see [docs/cross-section.md](docs/cross-section.md) |
@@ -261,7 +262,7 @@ position.
 
 ## Validation
 
-`pytest` runs 126 tests. Those with a closed-form reference:
+`pytest` runs 127 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -332,7 +333,7 @@ repository yet.
 
 ## Status
 
-Version 0.10. Written and tested on macOS and in CI on Linux, Windows and
+Version 0.11. Written and tested on macOS and in CI on Linux, Windows and
 macOS. What has *not* been verified yet: real Altium Designer files (see
 above), the KiCad plugin inside a running KiCad, any comparison with
 measurement. The numbers are first-pass engineering estimates of the kind a
