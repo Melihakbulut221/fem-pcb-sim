@@ -16,9 +16,15 @@ defaults here. Its thermal solver takes component power with θJC and θSA, air
 speed and direction, wedge locks as an edge resistance with a sink
 temperature, and screws as conductances; it co-simulates with DC drop so that
 copper loss heats the board and temperature raises resistance. The same set
-of inputs is the shape of fempcb's `thermal` section. Its board format, the
-`.hyp` BoardSim file, is plain text that most layout tools can export, which
-is why fempcb reads and writes it.
+of inputs is the shape of fempcb's `thermal` section. Its signal-integrity
+side screens a routed board before any detailed simulation: impedance per
+net, coupled lengths and crosstalk estimates per victim, via stubs,
+differential skew. fempcb's impedance scan, crosstalk scan, stub-resonance
+and skew checks answer the same screening questions with a field solver on
+the board's own stackup. Its board format, the `.hyp` BoardSim file, is plain
+text that most layout tools can export, which is why fempcb reads and writes
+it. The usual way boards reach these tools from other vendors' layout
+programs is ODB++, which fempcb reads as well.
 
 **Siemens Simcenter Flotherm, Flotherm PCB and Flotherm XT.** The thermal
 side of the same vendor: 3-D CFD of the air around the board. What matters
@@ -45,7 +51,7 @@ reports of SI screening tools.
 | Tool | What it does | Difference here |
 |---|---|---|
 | KiCad's built-in calculator | closed-form impedance and track current | fempcb solves the real cross-section of each routed track |
-| KiPI and similar KiCad PDN plugins | FEM DC and AC analysis of a net inside KiCad | fempcb is KiCad-independent, also reads IPC-2581 / Altium / HyperLynx, and has no non-commercial-licensed mesher inside |
+| KiPI and similar KiCad PDN plugins | FEM DC and AC analysis of a net inside KiCad | fempcb is KiCad-independent, also reads ODB++ / IPC-2581 / Altium / HyperLynx, and has no non-commercial-licensed mesher inside |
 | Fill-resistance plugins | resistance of a zone by finite differences | one net at a time, no vias-with-current report or limits |
 | Z0 / impedance plugins | impedance of selected tracks from formulas | no reference-plane detection or plane-gap check |
 | Copper thermal plugins | early-stage board heating estimates | no layered model, radiation, chassis contacts or coupling to DC loss |
@@ -60,12 +66,15 @@ reports of SI screening tools.
 - **Impedance of the board as routed.** Every track against the planes
   actually under it, with the lengths that have none.
 - **Yield, not only nominal.** Tolerances go through the field solver.
-- **Neutral formats.** IPC-2581 and `.hyp` reach every major layout tool
-  without a per-vendor reader.
+- **Neutral formats.** ODB++, IPC-2581 and `.hyp` reach every major layout
+  tool without a per-vendor reader.
+- **Supply and return.** The ground side of a rail is solved with the same
+  currents, and the check is on the drop the load really sees.
 - **Checked against closed forms**, with the comparisons in the test suite.
 
 ## What it does not replace
 
-Airflow (CFD), full-wave effects (vias, bends, radiation), power cycling
-profiles, signal-integrity simulation with drivers and receivers, and any
+Airflow (CFD), full-wave effects (via fields, bends, radiation), power cycling
+profiles, signal-integrity simulation with drivers and receivers (eye
+diagrams, reflections, several aggressors at once), and any
 kind of sign-off. See the limits in the README.

@@ -97,6 +97,10 @@ fempcb demo board: FAIL (23 of 32 checks pass)
     [FAIL] |Z| at U2 up to 200 MHz: 367.6 mohm (limit 165 mohm) - worst at 196 MHz
 ```
 
+The report marks every failed check that has a place on the board:
+
+![failed checks on the demo board](docs/img/demo_findings.png)
+
 The full page it writes: [docs/demo_report.html](docs/demo_report.html)
 (download and open it; it is one file with the figures inside).
 

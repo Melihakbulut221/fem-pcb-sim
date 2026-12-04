@@ -63,10 +63,14 @@ class Check:
     unit: str
     status: str         # pass, fail, warn, info
     detail: str = ""
+    at: tuple = None    # (x, y, layer or None) in metres where the check has a place on the board
 
     def as_dict(self):
-        return {k: (None if isinstance(v, float) and not np.isfinite(v) else v)
-                for k, v in self.__dict__.items()}
+        d = {k: (None if isinstance(v, float) and not np.isfinite(v) else v)
+             for k, v in self.__dict__.items() if k != "at"}
+        if self.at is not None:
+            d["at"] = {"x_mm": float(self.at[0]) / MM, "y_mm": float(self.at[1]) / MM, "layer": self.at[2]}
+        return d
 
 
 @dataclass
@@ -266,6 +270,19 @@ def _with_returns(rails, layout, warnings):
     return out
 
 
+def _place(checks, x, y, layer=None):
+    """Pin the last check to a place on the board."""
+    checks[-1].at = (float(x), float(y), layer)
+
+
+def _pads_centre(layout, spec, net=None):
+    try:
+        pads = layout.find_pads(spec, net)
+    except KeyError:
+        return None
+    return float(np.mean([p.x for p in pads])), float(np.mean([p.y for p in pads]))
+
+
 def run_project(proj, layout=None, progress=None):
     """Run every analysis of a project (a dict or the path of a JSON file)."""
     if isinstance(proj, (str, os.PathLike)):
@@ -348,6 +365,8 @@ def run_project(proj, layout=None, progress=None):
         for name in r.open_sinks:
             res.checks.append(Check(g, f"connection of {name}", None, None, "", "fail",
                                     "no copper path from the source to this load"))
+            if name in a.sinks and a.sinks[name][0]:
+                _place(res.checks, a.sinks[name][0][0].x, a.sinks[name][0][0].y)
         name, vmin = r.worst_sink
         drop = r.v_max - vmin
         if name is not None and r.return_of:
@@ -366,11 +385,15 @@ def run_project(proj, layout=None, progress=None):
         elif name is not None:
             _check(res.checks, g, f"voltage drop at {name}", 100 * drop / r.v_max, lim["drop_percent"], "%",
                    f"{drop * 1e3:.1f} mV of {r.v_max:g} V")
+            if name in a.sinks and a.sinks[name][0]:
+                _place(res.checks, a.sinks[name][0][0].x, a.sinks[name][0][0].y)
             if lim["drop_mv"] is not None:
                 _check(res.checks, g, f"voltage drop at {name}", drop * 1e3, lim["drop_mv"], "mV")
         jm, layer, x, y = r.j_max_location()
         st = _check(res.checks, g, "current density", jm * 1e-6, lim["current_density_a_mm2"], "A/mm2",
                     f"on {layer} at ({x / MM:.1f}, {y / MM:.1f}) mm")
+        if layer is not None:
+            _place(res.checks, x, y, layer)
         if st == "fail":
             res.checks[-1].detail += (f"; the neck needs about {jm * 1e-6 / lim['current_density_a_mm2']:.1f}x "
                                       "the copper cross-section (wider, thicker, or a parallel layer)")
@@ -378,6 +401,7 @@ def run_project(proj, layout=None, progress=None):
             v = r.vias[0]
             st = _check(res.checks, g, "via current", r.via_max, lim["via_current_a"], "A",
                         f"{v.kind} at ({v.x / MM:.1f}, {v.y / MM:.1f}) mm, drill {v.drill / MM:.2f} mm")
+            _place(res.checks, v.x, v.y)
             if st == "fail":
                 over = [q for q in r.vias if q.current > lim["via_current_a"]]
                 extra = int(np.ceil(sum(q.current for q in over) / lim["via_current_a"])) - len(over)
@@ -390,9 +414,14 @@ def run_project(proj, layout=None, progress=None):
         rt = res.thermal
         _check(res.checks, "thermal", "hottest point of the board", rt.t_max, lim["board_temp_c"], "C",
                f"ambient {rt.t_amb:g} C")
+        hot = max(rt.temperature, key=lambda l: np.nanmax(rt.temperature[l]))
+        i, j = np.unravel_index(int(np.nanargmax(rt.temperature[hot])), rt.temperature[hot].shape)
+        _place(res.checks, rt.grid.x0 + i * rt.grid.pitch, rt.grid.y0 + j * rt.grid.pitch, hot)
         for c in sorted(rt.components, key=lambda q: -q.junction):
             _check(res.checks, "thermal", f"junction of {c.ref}", c.junction, c.limit, "C",
                    f"{c.power:g} W, board under it {c.board:.1f} C")
+            if c.ref in layout.components:
+                _place(res.checks, layout.components[c.ref].x, layout.components[c.ref].y)
         res.warnings += list(rt.warnings)
         if tp.get("transient_s"):
             say("solving the warm-up")
@@ -451,9 +480,17 @@ def run_project(proj, layout=None, progress=None):
                     if n.unreferenced > 0:
                         _check(res.checks, "impedance", f"{n.net} length without a reference plane",
                                n.unreferenced / MM, lim["max_unreferenced_mm"], "mm")
+                        seg = max((q for q in res.zscan.segments if q.net == n.net and q.kind == "none"),
+                                  key=lambda q: q.length, default=None)
+                        if seg:
+                            _place(res.checks, seg.x, seg.y, seg.layer)
                     if n.gap_length > 0:
                         _check(res.checks, "impedance", f"{n.net} length over a plane gap",
                                n.gap_length / MM, lim["max_plane_gap_mm"], "mm")
+                        seg = max((q for q in res.zscan.segments if q.net == n.net and q.gap),
+                                  key=lambda q: q.gap_len, default=None)
+                        if seg:
+                            _place(res.checks, seg.x, seg.y, seg.layer)
             res.warnings += list(res.zscan.warnings)
             for t in targets:                       # manufacturing spread, when asked for
                 if t.get("yield_min_percent") is None and not t.get("tolerances"):
@@ -513,6 +550,7 @@ def run_project(proj, layout=None, progress=None):
                 _check(res.checks, g, "via stub resonance", q.resonance / 1e9, f_min / 1e9, "GHz",
                        f"{q.length / MM:.2f} mm stub at ({q.x / MM:.1f}, {q.y / MM:.1f}) mm, "
                        f"{len(r.stubs)} stubs on the route", lower=True)
+                _place(res.checks, q.x, q.y)
                 if res.checks[-1].status == "fail":
                     res.checks[-1].detail += (f"; back-drill it or leave the via on the far layer: at most "
                                               f"{q.length * q.resonance / f_min / MM:.2f} mm of stub")
@@ -540,6 +578,7 @@ def run_project(proj, layout=None, progress=None):
             end = "near" if c.next >= c.fext else "far"
             _check(res.checks, "crosstalk", f"{c.victim} from {c.aggressor}", 100 * c.worst, limit, "%",
                    f"{end} end, {c.length / MM:.1f} mm side by side at {c.gap / MM:.2f} mm on {c.layer}")
+            _place(res.checks, c.x, c.y, c.layer)
             if res.checks[-1].status == "fail" and c.next >= c.fext:
                 # backward coupling falls roughly with the square of the centre distance
                 res.checks[-1].detail += (f"; about {np.sqrt(100 * c.worst / limit):.1f}x the centre spacing, "
@@ -576,6 +615,9 @@ def run_project(proj, layout=None, progress=None):
                 zmax, f = r.peak(port, f_max=f_hi, f_min=f_lo)
                 _check(res.checks, f"plane impedance {spec['net']}", f"|Z| at {port} up to {f_hi / 1e6:g} MHz",
                        zmax * 1e3, target, "mohm", f"worst at {f / 1e6:.3g} MHz")
+                where = _pads_centre(layout, port, spec["net"])
+                if where:
+                    _place(res.checks, *where)
             res.warnings += [f"{spec['net']}: {w}" for w in r.warnings]
         res.timings["plane impedance"] = time.time() - t0
     return res

@@ -13,7 +13,7 @@ res = run_project(os.path.join(root, "examples", "demo", "demo.fempcb.json"), pr
 figs = figures(res)
 print(sorted(figs))
 names = {"dc_+3V3": "demo_dc", "dc_GND (return of +3V3)": "demo_return", "thermal": "demo_thermal",
-         "impedance": "demo_zscan", "transient": "demo_transient", "layers": "demo_layers"}
+         "impedance": "demo_zscan", "transient": "demo_transient", "layers": "demo_layers", "findings": "demo_findings"}
 for key, png in figs.items():
     name = names.get(key)
     if name is None:

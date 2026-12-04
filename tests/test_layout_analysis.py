@@ -570,6 +570,12 @@ def test_reports(demo_result):
     assert d["rails"]["+3V3"]["via_current_max_a"] > 1.0
     assert d["thermal"]["power_in_w"] == pytest.approx(
         d["thermal"]["power_convected_w"] + d["thermal"]["power_radiated_w"], rel=2e-3)
+    placed = [c for c in d["checks"] if c.get("at")]
+    assert len(placed) >= 8 and all(0 <= c["at"]["x_mm"] <= 60 and 0 <= c["at"]["y_mm"] <= 40 for c in placed)
+    from fempcb import viz
+    png, numbered = viz.fig_findings(demo_result.layout, demo_result.checks)
+    assert png[:4] == b"\x89PNG" and len(numbered) >= 6
+    assert max(k for k, _ in numbered) < len(numbered)            # neck and via beside it share a mark
     root = ET.fromstring(junit_xml(demo_result))
     assert int(root.get("tests")) == len(demo_result.checks)
     assert int(root.get("failures")) == len(demo_result.failed)

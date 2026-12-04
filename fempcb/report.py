@@ -55,12 +55,14 @@ def _img(png, alt):
             f'src="data:image/png;base64,{base64.b64encode(png).decode()}"></div>')
 
 
-def _checks_table(checks, group=False):
-    rows = ["<table><tr><th></th>" + ("<th>where</th>" if group else "") + "<th>check</th><th class=n>value</th><th class=n>limit</th><th>note</th></tr>"]
+def _checks_table(checks, group=False, numbers=None):
+    rows = ["<table><tr><th></th>" + ("<th class=n>mark</th>" if numbers else "")
+            + ("<th>where</th>" if group else "") + "<th>check</th><th class=n>value</th><th class=n>limit</th><th>note</th></tr>"]
     for c in checks:
         val = _num(c.value) + (f" {_e(c.unit)}" if c.value is not None else "")
         lim = "" if c.limit is None else f"{c.limit:g} {_e(c.unit)}"
         rows.append(f'<tr><td><span class="b {c.status}">{c.status.upper()}</span></td>'
+                    + (f"<td class=n><b>{numbers.get(id(c), '')}</b></td>" if numbers else "")
                     + (f"<td>{_e(c.group)}</td>" if group else "") + f'<td>{_e(c.name)}</td>'
                     f"<td class=n>{val}</td><td class=n>{lim}</td><td class=mute>{_e(c.detail)}</td></tr>")
     rows.append("</table>")
@@ -76,6 +78,10 @@ def figures(result):
         return {}
     lay = result.layout
     out = {"layers": viz.fig_layers(lay)}
+    png, numbered = viz.fig_findings(lay, result.checks)
+    if png:
+        out["findings"] = png
+        result.finding_numbers = {id(c): k for k, c in numbered}
     for label, r in result.dc.items():
         if r is None:
             continue
@@ -121,7 +127,9 @@ def html_report(result, figs=None):
          f"<div class=tile><b>{len(lay.copper_layers)}</b><span>copper layers</span></div>"
          f"<div class=tile><b>{len(lay.nets)}</b><span>nets</span></div></div></div>"]
     if result.failed:
-        p.append("<div class=card><h3>What fails</h3>" + _checks_table(result.failed, group=True) + "</div>")
+        numbers = getattr(result, "finding_numbers", None) if "findings" in figs else None
+        p.append("<div class=card><h3>What fails</h3>" + _checks_table(result.failed, group=True, numbers=numbers)
+                 + (_img(figs["findings"], "failed checks on the board") if "findings" in figs else "") + "</div>")
 
     groups = []
     for c in result.checks:

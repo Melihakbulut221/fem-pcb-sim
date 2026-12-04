@@ -64,6 +64,44 @@ def fig_layers(layout, pitch=None, max_layers=8):
     return _png(fig)
 
 
+def fig_findings(layout, checks, pitch=None):
+    """The board with a numbered mark at every failed check that has a
+    place.  Returns ``(png, [(number, check), ...])``; ``(None, [])`` when
+    nothing is to be shown."""
+    from .layout.raster import Grid, raster_layer
+    from .pdn import auto_pitch
+    marks = [c for c in checks if c.status == "fail" and getattr(c, "at", None) is not None]
+    if not marks:
+        return None, []
+    plt = _plt()
+    grid = Grid.for_layout(layout, pitch or auto_pitch(layout, 250_000))
+    cover = sum(raster_layer(layout, name, grid) for name in layout.copper_layers) / len(layout.copper_layers)
+    x0, y0, x1, y1 = (v * 1e3 for v in layout.bbox)
+    w = 9.5
+    fig, ax = plt.subplots(figsize=(w, max(3.0, min(9.0, w * (y1 - y0) / max(x1 - x0, 1e-9))) + 0.6))
+    ax.imshow(cover.T, origin="lower", extent=np.array(grid.extent) * 1e3, cmap="Greys", vmin=0, vmax=2.2,
+              interpolation="nearest")
+    _decorate(ax, layout)
+    for c in layout.components.values():
+        if c.bbox is not None:
+            bx0, by0, bx1, by1 = (v * 1e3 for v in c.bbox)
+            ax.plot([bx0, bx1, bx1, bx0, bx0], [by0, by0, by1, by1, by0], color="0.55", lw=0.5)
+    numbered, spots = [], []
+    near = 0.022 * float(np.hypot(x1 - x0, y1 - y0))          # marks closer than this would overlap
+    for c in marks:
+        x, y = c.at[0] * 1e3, c.at[1] * 1e3
+        k = next((i for i, (sx, sy) in enumerate(spots) if np.hypot(x - sx, y - sy) < near), None)
+        if k is None:
+            spots.append((x, y))
+            k = len(spots) - 1
+            ax.plot(x, y, "o", ms=17, mfc="#d62828", mec="w", mew=1.4, alpha=0.92, zorder=5)
+            ax.annotate(str(k + 1), (x, y), color="w", fontsize=9, fontweight="bold", ha="center",
+                        va="center", zorder=6)
+        numbered.append((k + 1, c))
+    ax.set_title("Where the failed checks are", fontsize=11)
+    return _png(fig), numbered
+
+
 def _busy_layers(result, limit=4):
     power = {l: float(np.nansum(result.power_density[l])) for l in result.layers}
     return sorted(result.layers, key=lambda l: -power[l])[:limit]
