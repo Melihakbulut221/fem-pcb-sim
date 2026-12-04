@@ -290,6 +290,9 @@ position.
 | Rectangular plane pair | 1/(ωC) at low frequency; first cavity mode c/(2a√εr) | 0.1 %; 1 % |
 | Cooling fin, slab, trace with copper tempco | closed forms | 0.1 % or better |
 | S-parameters | reciprocity, passivity, matched delay | 1e-9 |
+| Warm-up time constant of an isothermal board | 63 % at τ, 90 % at 2.303 τ, 100 steps | 1 %; 2.5 % |
+| Chassis screw as the only way out | T at the contact = T chassis + P · R, one of four layers poured | 0.5 K |
+| Board as one block (`props`) | thickness-weighted sum in the plane, series through it | exact |
 
 There is no comparison with measurement or with a commercial solver in this
 repository yet.
