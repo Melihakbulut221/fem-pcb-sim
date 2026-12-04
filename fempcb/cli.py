@@ -109,6 +109,14 @@ def _layout_parsers(sub):
     p.add_argument("board")
     p.add_argument("--nets", action="append", required=True, help="net name pattern, e.g. 'DDR_D*' (repeatable)")
     p.add_argument("--max-skew", type=float, help="allowed spread, ps")
+    p = sub.add_parser("clearance", help="spacing between nets at different voltages against IPC-2221B")
+    p.add_argument("board")
+    p.add_argument("--net", action="append", required=True, metavar="NAME=VOLTS",
+                   help="net name or pattern and its voltage, e.g. 'VBUS=400' (repeatable)")
+    p.add_argument("--others", type=float, help="voltage of every other net (default: only the named nets)")
+    p.add_argument("--uncoated", action="store_true", help="outer layers without solder mask (column B2)")
+    p.add_argument("--min", type=float, help="required spacing in mm instead of the IPC table")
+    p.add_argument("--limit", type=int, default=20, help="rows to print")
     p = sub.add_parser("pdnz", help="impedance of a power plane with its decoupling capacitors")
     p.add_argument("board")
     p.add_argument("--net", required=True)
@@ -308,6 +316,21 @@ def _cmd_match(a):
     return 1 if g.max_skew is not None and g.spread > g.max_skew else 0
 
 
+def _cmd_clearance(a):
+    from .clearance import check_clearance
+    from .layout import read_layout
+    volts = {}
+    for q in a.net:
+        name, _, v = q.rpartition("=")
+        if not name:
+            raise ValueError(f"--net wants NAME=VOLTS, got {q!r}")
+        volts[name] = float(v)
+    r = check_clearance(read_layout(a.board), volts, a.others, "uncoated" if a.uncoated else "coated",
+                        a.min * 1e-3 if a.min is not None else None)
+    print(r.summary(a.limit))
+    return 1 if any(s.margin < 0 for s in r.spacings) else 0
+
+
 def _cmd_pdnz(a):
     from .layout import read_layout
     from .planepair import plane_pair, port_at
@@ -411,7 +434,7 @@ def _cmd_gui(a):
 
 
 _LAYOUT_CMDS = {"info": _cmd_info, "convert": _cmd_convert, "init": _cmd_init, "run": _cmd_run,
-                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk, "match": _cmd_match,
+                "dcdrop": _cmd_dcdrop, "heat": _cmd_heat, "zscan": _cmd_zscan, "gui": _cmd_gui, "pdnz": _cmd_pdnz, "xtalk": _cmd_xtalk, "match": _cmd_match, "clearance": _cmd_clearance,
                 "synth": _cmd_synth, "demo": _cmd_demo, "compare": _cmd_compare, "netsp": _cmd_netsp}
 
 

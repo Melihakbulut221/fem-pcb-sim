@@ -279,6 +279,23 @@ def html_report(result, figs=None):
             p.append("</table>")
         p.append("</div>")
 
+    if result.clearance is not None:
+        p.append("<h2>Clearance between nets at different voltages</h2><div class=card>")
+        p.append(_checks_table([c for c in result.checks if c.group == "clearance"]))
+        p.append("<p class=mute>Smallest copper-to-copper distance on each layer between nets with a voltage "
+                 "between them, against the spacing of IPC-2221B table 6-1 (or the one given). Spacing on a "
+                 "layer only: not creepage over a slot, not the distance through the dielectric.</p>")
+        if result.clearance.spacings:
+            p.append("<table><tr><th>net</th><th>net</th><th class=n>voltage (V)</th><th>layer</th>"
+                     "<th class=n>spacing (mm)</th><th class=n>required (mm)</th><th class=n>at (mm)</th></tr>")
+            for s in result.clearance.spacings[:30]:
+                p.append(f"<tr><td>{_e(s.net_a)}</td><td>{_e(s.net_b)}</td><td class=n>{s.volts:g}</td>"
+                         f"<td>{_e(s.layer)}</td><td class=n>{s.distance * 1e3:.3f}</td>"
+                         f"<td class=n>{s.required * 1e3:.3f}</td>"
+                         f"<td class=n>{s.x * 1e3:.1f}, {s.y * 1e3:.1f}</td></tr>")
+            p.append("</table>")
+        p.append("</div>")
+
     if result.crosstalk is not None:
         x = result.crosstalk
         p.append("<h2>Crosstalk between neighbouring tracks</h2><div class=card>")

@@ -17,6 +17,7 @@ temperatures degrees Celsius, everything else SI.
   "channels": [ ... ],
   "crosstalk": { ... },
   "timing": [ ... ],
+  "clearance": { ... },
   "pdn": [ ... ]
 }
 ```
@@ -160,6 +161,28 @@ report lists the twenty strongest pairs with their place on the board. A victim 
 aggressors also gets the sum, the bound for all of them switching together. The two
 nets of a differential pair are not aggressors of each other. Runs with no
 reference plane under them are left out and counted in a warning.
+
+## `clearance`
+
+```json
+{ "voltages": { "VBUS": 400, "SW_*": 400, "PGND": 0 },
+  "others_v": 0,
+  "outer": "coated",
+  "min_mm": null }
+```
+
+`voltages` gives the peak voltage of nets by name or pattern. Every pair of
+nets with a voltage between them is measured on each copper layer: the
+smallest copper-to-copper distance, against the spacing of IPC-2221B table
+6-1 for that voltage (column B1 on inner layers; on outer layers B4 under
+solder mask with `"outer": "coated"`, B2 with `"uncoated"`). `others_v` puts
+every net that is not named at one voltage, so a high-voltage net is checked
+against the whole board; without it only the named nets are compared.
+`min_mm` replaces the table with one spacing. The ten closest pairs become
+checks, each with its place on the board. Only spacing on a layer is
+measured: not creepage across a slot and not the distance through the
+dielectric between layers. `fempcb clearance board --net VBUS=400 --others 0`
+prints the same list.
 
 ## `timing`
 

@@ -88,6 +88,7 @@ class ProjectResult:
     tolerance: dict = field(default_factory=dict, repr=False)  # net -> ToleranceResult
     crosstalk: object = field(default=None, repr=False)      # CrosstalkResult
     timing: list = field(default_factory=list, repr=False)   # GroupResult
+    clearance: object = field(default=None, repr=False)      # ClearanceResult
     checks: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     timings: dict = field(default_factory=dict)
@@ -159,6 +160,10 @@ class ProjectResult:
                                              "k_backward": c.k_next, "near_end_percent": 100 * c.next,
                                              "far_end_percent": 100 * c.fext, "x_mm": c.x / MM, "y_mm": c.y / MM}
                                             for c in self.crosstalk.couplings[:200]]}
+        if self.clearance is not None:
+            d["clearance"] = [{"net_a": s.net_a, "net_b": s.net_b, "volts": s.volts, "layer": s.layer,
+                               "distance_mm": s.distance / MM, "required_mm": s.required / MM,
+                               "x_mm": s.x / MM, "y_mm": s.y / MM} for s in self.clearance.spacings[:200]]
         if self.timing:
             d["timing"] = [{"name": g.name, "spread_ps": g.spread * 1e12,
                             "nets": [{"net": n.net, "length_mm": n.length / MM, "vias": n.vias,
@@ -652,6 +657,29 @@ def run_project(proj, layout=None, progress=None):
                         _place(res.checks, fast.x, fast.y, fast.layer)
             res.warnings += [f"timing {g.name}: {w}" for w in g.warnings]
         res.timings["timing"] = time.time() - t0
+
+    # ---- clearance between nets at different voltages
+    cp = proj.get("clearance")
+    if cp:
+        from .clearance import check_clearance
+        t0 = time.time()
+        say("measuring the spacing between nets at different voltages")
+        cr = check_clearance(layout, cp.get("voltages", {}), cp.get("others_v"), cp.get("outer", "coated"),
+                             cp["min_mm"] * MM if cp.get("min_mm") is not None else None)
+        res.clearance = cr
+        rule = (f"{cp['min_mm']:g} mm given" if cp.get("min_mm") is not None else
+                "IPC-2221B, " + ("B4 under solder mask" if cp.get("outer", "coated") == "coated" else "B2 bare"))
+        for s in cr.spacings[:10]:
+            inner = s.layer not in (layout.copper_layers[0], layout.copper_layers[-1])
+            _check(res.checks, "clearance", f"{s.net_a} to {s.net_b} ({s.volts:g} V)", s.distance / MM,
+                   s.required / MM, "mm", f"on {s.layer}; "
+                   + ("IPC-2221B, B1 inner layer" if inner and cp.get("min_mm") is None else rule), lower=True)
+            _place(res.checks, s.x, s.y, s.layer)
+        short = sum(s.margin < 0 for s in cr.spacings)
+        res.checks.append(Check("clearance", "pairs of nets closer than required", float(short), None, "", "info",
+                                f"{len(cr.spacings)} pairs come within twice the required spacing"))
+        res.warnings += [f"clearance: {w}" for w in cr.warnings]
+        res.timings["clearance"] = time.time() - t0
 
     # ---- plane impedance
     if proj.get("pdn"):

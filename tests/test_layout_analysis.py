@@ -1124,3 +1124,35 @@ def test_gerber_without_net_attributes_is_refused(tmp_path):
     _gerber_set(str(tmp_path), nets=False)
     with pytest.raises(ValueError, match="net attributes"):
         read_layout(str(tmp_path))
+
+
+def test_clearance_between_nets_against_ipc2221():
+    from fempcb.clearance import check_clearance, ipc2221_spacing
+    assert ipc2221_spacing(12) == pytest.approx(0.05e-3) and ipc2221_spacing(48, "B2") == pytest.approx(0.6e-3)
+    assert ipc2221_spacing(400, "B4") == pytest.approx(0.8e-3) and ipc2221_spacing(400, "B1") == pytest.approx(0.25e-3)
+    assert ipc2221_spacing(1000, "B2") == pytest.approx(5.0e-3)                 # 2.5 mm + 0.005 mm/V over 500 V
+    lay = Layout("hv")
+    lay.default_stackup(["F.Cu", "In1.Cu", "B.Cu"])
+    lay.outline = [rect(0, 0, 40, 20)]
+    lay.tracks.append(Track("F.Cu", "HV", 5 * MM, 5 * MM, 35 * MM, 5 * MM, 0.5e-3))
+    lay.tracks.append(Track("F.Cu", "LV", 5 * MM, 5.9 * MM, 35 * MM, 5.9 * MM, 0.3e-3))      # 0.5 mm edge to edge
+    lay.tracks.append(Track("In1.Cu", "HV", 5 * MM, 10 * MM, 35 * MM, 10 * MM, 0.5e-3))
+    lay.polygons.append(Polygon("In1.Cu", "GND", rect(0, 10.55, 40, 20)))                    # 0.3 mm from the track
+    lay.pads.append(Pad("SIG", ["F.Cu"], 20 * MM, 3.9 * MM, "circle", 0.6e-3, 0.6e-3))       # 0.55 mm below HV
+    r = check_clearance(lay, {"HV": 400.0}, others=0.0)
+    by = {(s.net_a, s.net_b): s for s in r.spacings}
+    lv = by[("HV", "LV")]
+    assert lv.layer == "F.Cu" and lv.distance == pytest.approx(0.5e-3, abs=0.01e-3) and lv.required == pytest.approx(0.8e-3)
+    gnd = by[("GND", "HV")]
+    assert gnd.layer == "In1.Cu" and gnd.distance == pytest.approx(0.3e-3, abs=0.01e-3) and gnd.margin > 0   # B1: 0.25
+    assert by[("HV", "SIG")].distance == pytest.approx(0.55e-3, abs=0.01e-3)
+    assert ("LV", "SIG") not in by                                              # both at the same voltage
+    assert check_clearance(lay, {"HV": 400.0}).spacings == []                   # nothing else named
+    bare = check_clearance(lay, {"HV": 400.0, "LV": 0.0}, outer="uncoated").spacings[0]
+    assert bare.required == pytest.approx(2.5e-3)
+    res = run_project({"board": "x", "clearance": {"voltages": {"HV": 400}, "others_v": 0}}, layout=lay)
+    st = {c.name: c for c in res.checks if c.group == "clearance"}
+    assert st["HV to LV (400 V)"].status == "fail" and st["HV to LV (400 V)"].at is not None
+    assert st["GND to HV (400 V)"].status == "pass"
+    assert res.to_dict()["clearance"][0]["required_mm"] == pytest.approx(0.8)
+    assert "IPC-2221B" in html_report(res)
