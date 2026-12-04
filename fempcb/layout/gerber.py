@@ -620,6 +620,9 @@ def read_gerber(path):
         lay.warnings.append("no board profile file (TF.FileFunction,Profile): the outline is the box around the copper")
     if not hits:
         lay.warnings.append("no drill file: via and pad holes are guessed from the pad sizes")
+    elif via_pads and sum(drill_at(v["x"], v["y"]) > 0 for v in via_pads.values()) < 0.5 * len(via_pads):
+        lay.warnings.append("the drill file does not line up with the via pads (another origin or number format?): "
+                            "holes without a hit are guessed from the pad sizes")
     if skipped["clear"]:
         lay.warnings.append(f"{skipped['clear']} clear-polarity objects are left out: copper they cut away is "
                             "still counted")
