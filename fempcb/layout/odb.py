@@ -36,6 +36,56 @@ _SYM = [
 ]
 
 
+def _unlzw(data):
+    """Decompress a UNIX ``compress`` (.Z) stream, the way old ODB++ jobs
+    store large feature files."""
+    if len(data) < 3 or data[0] != 0x1F or data[1] != 0x9D:
+        raise ValueError("not a .Z file")
+    max_bits, block = data[2] & 0x1F, bool(data[2] & 0x80)
+    if not 9 <= max_bits <= 16:
+        raise ValueError("unsupported .Z file")
+    table = [bytes([i]) for i in range(256)] + ([b""] if block else [])
+    out = bytearray()
+    bits, pos, n = 9, 3 * 8, len(data) * 8
+    start = pos                               # codes are padded to groups of eight when the width changes
+    prev = None
+
+    def align():
+        nonlocal pos, start
+        used = pos - start
+        pos += (-used) % (8 * bits)
+        start = pos
+    while pos + bits <= n:
+        byte, shift = divmod(pos, 8)
+        code = (int.from_bytes(data[byte:byte + 4], "little") >> shift) & ((1 << bits) - 1)
+        pos += bits
+        if block and code == 256:
+            align()
+            del table[257:]
+            bits, prev = 9, None
+            start = pos
+            continue
+        if prev is None:
+            entry = table[code]
+        elif code < len(table):
+            entry = table[code]
+            if len(table) < (1 << max_bits):
+                table.append(prev + entry[:1])
+        elif code == len(table):
+            entry = prev + prev[:1]
+            if len(table) < (1 << max_bits):
+                table.append(entry)
+        else:
+            raise ValueError("corrupt .Z file")
+        out += entry
+        prev = entry
+        if len(table) >= (1 << bits) and bits < max_bits:
+            align()
+            bits += 1
+            start = pos
+    return bytes(out)
+
+
 class _Job:
     """The files of a job by lower-case path relative to the job root."""
 
@@ -70,12 +120,11 @@ class _Job:
         for suffix in ("", ".z", ".gz"):
             if key + suffix in self.files:
                 data = self._read(self.files[key + suffix])
-                if suffix == ".gz" or data[:2] == b"\x1f\x8b":
+                if data[:2] == b"\x1f\x8b":
                     import gzip
                     data = gzip.decompress(data)
-                elif suffix == ".z":
-                    raise ValueError(f"{rel}: UNIX-compress (.Z) files are not supported; "
-                                     "export the job uncompressed or as .tgz")
+                elif data[:2] == b"\x1f\x9d":
+                    data = _unlzw(data)
                 return data.decode("utf-8", "replace")
         return None
 
@@ -163,6 +212,8 @@ class _Features:
                 self._add("A", (*v, int(body[7]), body[10].upper() == "Y"), body[8])
             elif tag == "P":
                 x, y = float(body[1]) * self.unit, float(body[2]) * self.unit
+                if body[3] == "-1":                             # resized symbol: -1 <symbol> <factor>
+                    del body[3], body[4]
                 orient = int(body[6]) if len(body) > 6 else 0
                 if orient >= 8:
                     rot, mirror = float(body[7]), orient == 9
@@ -294,7 +345,7 @@ def read_odb(path):
         """KiCad's own layer names back from the upper case of the matrix."""
         m = re.match(r"^(F|B|IN\d+)\.CU$", n) if kicad else None
         return f"{m.group(1).capitalize()}.Cu" if m else n
-    copper, drills, unknown = [], [], set()
+    copper, drills, unknown, negative_layers = [], [], set(), []
     folder = {}                       # layer name -> name of its folder in the job
     for _, d in rows:
         raw, kind = d.get("NAME", ""), d.get("TYPE", "").upper()
@@ -312,6 +363,8 @@ def read_odb(path):
                     thick = w * 34.8e-6
             lay.stackup.append(StackLayer(name, "copper", thick or 35e-6))
             copper.append(name)
+            if d.get("POLARITY", "").upper().startswith("N"):
+                negative_layers.append(name)
         elif kind == "DIELECTRIC":
             lay.stackup.append(StackLayer(name, "dielectric", thick or 0.0,
                                           float(a.get(".dielectric_constant") or 4.3),
@@ -530,6 +583,16 @@ def read_odb(path):
                 for outline, holes in data:
                     lay.outline.append(outline)
                     lay.outline.extend(holes)
+    if negative_layers:
+        # a negative plane holds its clearances, not its copper: take it as a solid plane
+        edge = max(lay.outline, key=len) if lay.outline else None
+        for name in negative_layers:
+            lay.tracks = [t for t in lay.tracks if t.layer != name]
+            lay.polygons = [p for p in lay.polygons if p.layer != name]
+            if edge is not None:
+                lay.polygons.append(Polygon(name, "", edge))
+        lay.warnings.append(f"{len(negative_layers)} plane layers are drawn negative ({', '.join(negative_layers)}): "
+                            "they are taken as solid copper without clearances and without a net")
     if not lay.stackup or not (lay.tracks or lay.polygons or lay.pads):
         raise ValueError("the ODB++ job has no copper features")
     return lay

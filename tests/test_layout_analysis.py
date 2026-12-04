@@ -778,6 +778,21 @@ def test_odb_exported_by_kicad(tmp_path):
         tf.add(tmp_path / "job", arcname="myjob")                                      # job folder inside
     again = read_layout(str(tmp_path / "job.tgz"))
     assert len(again.pads) == len(lay.pads) and again.nets == lay.nets
+    # a feature file stored with UNIX compress, as older jobs do
+    job = tmp_path / "job" / "steps" / "pcb" / "layers" / "f.cu"
+    (job / "features").unlink()
+    (job / "features.Z").write_bytes(open(os.path.join(DATA, "mini_fcu_features.Z"), "rb").read())
+    packed = read_layout(str(tmp_path / "job"))
+    assert len(packed.tracks) == len(lay.tracks) and len(packed.pads) == len(lay.pads)
+    # a plane layer drawn negative becomes solid copper, with a warning
+    matrix = tmp_path / "job" / "matrix" / "matrix"
+    text = matrix.read_text()
+    k = text.index("NAME=B.CU")
+    matrix.write_text(text[:k] + text[k:].replace("POLARITY=POSITIVE", "POLARITY=NEGATIVE", 1))
+    plane = read_layout(str(tmp_path / "job"))
+    assert any("drawn negative" in w for w in plane.warnings)
+    assert [p.layer for p in plane.polygons if p.layer == "B.Cu"] == ["B.Cu"]
+    assert not [t for t in plane.tracks if t.layer == "B.Cu"]
     with pytest.raises(ValueError):
         zipfile.ZipFile(tmp_path / "x.zip", "w").writestr("a.txt", "no job here")
         read_layout(str(tmp_path / "x.zip"))

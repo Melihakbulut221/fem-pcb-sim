@@ -185,7 +185,7 @@ follow the same pattern.
 |---|---|---|---|
 | KiCad `.kicad_pcb` | yes | | versions 6 to 10; zones are read as filled, so refill before saving |
 | IPC-2581 `.xml` / `.cvg` | yes | | revisions A to C; the neutral route out of Allegro, OrCAD, Xpedition, PADS, Altium |
-| ODB++ job: `.zip`, `.tgz` or folder | yes | | matrix, stackup attributes, copper features with standard symbols, nets from `eda/data`, components and pins, profile. The fabrication export of Altium, Allegro, Xpedition, PADS and KiCad |
+| ODB++ job: `.zip`, `.tgz` or folder | yes | | matrix, stackup attributes, copper features with standard symbols, nets from `eda/data`, components and pins, profile; `.Z`-compressed files inside; negative plane layers are read as solid copper. The fabrication export of Altium, Allegro, Xpedition, PADS and KiCad |
 | Altium `.PcbDoc` | yes | yes | binary and ASCII; tracks, arcs, pads, vias, fills, regions, polygons, stackup. Plane layers are read as solid copper |
 | HyperLynx `.hyp` | yes | yes | the BoardSim format most tools can export |
 
