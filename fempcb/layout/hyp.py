@@ -55,7 +55,8 @@ def _blocks(text):
                 pos += 1
                 start = pos
                 scan(")")
-                records.append(text[start:pos].strip())
+                if text[start:pos].strip():
+                    records.append(text[start:pos].strip())
                 pos += 1
             elif c == "{":
                 pos += 1
@@ -100,8 +101,9 @@ def read_hyp(path):
         raise ValueError(f"{path} is not a HyperLynx file")
     lay = Layout(os.path.splitext(os.path.basename(path))[0])
     lay.source = "HyperLynx"
-    u, weight = 25.4e-3, False
+    u, weight, english = 25.4e-3, False, True
     padstacks, edges, voids = {}, [], {}
+    planes, loose_voids, lost = [], [], 0
 
     def f(d, k, default=0.0):
         try:
@@ -113,7 +115,8 @@ def read_hyp(path):
         key = header.split("=", 1)[0].strip().upper()
         if key == "UNITS":
             body = header.upper()
-            u = 25.4e-3 if "ENGLISH" in body else 1e-2
+            english = "ENGLISH" in body
+            u = 25.4e-3 if english else 1e-2
             weight = "WEIGHT" in body
         elif key == "BOARD":
             for r in records:
@@ -122,14 +125,17 @@ def read_hyp(path):
                     edges.append(np.array([[f(p, "X1"), f(p, "Y1")], [f(p, "X2"), f(p, "Y2")]]))
                 elif kind == "PERIMETER_ARC":
                     edges.append(np.array(_arc(f(p, "X1"), f(p, "Y1"), f(p, "X2"), f(p, "Y2"),
-                                               f(p, "XC"), f(p, "YC"))))
+                                               f(p, "XC"), f(p, "YC"), clockwise=False)))
         elif key == "STACKUP":
             k = 0
             for r in records:
                 kind, p = r.split(None, 1)[0].upper(), _params(r)
                 if kind in ("SIGNAL", "PLANE"):
-                    t = float(p.get("T", 0)) * (OZ if weight else u)
+                    # by weight: ounces per square foot, or grams per square centimetre
+                    t = float(p.get("T", 0)) * ((OZ if english else 1.116e-3) if weight else u)
                     lay.stackup.append(StackLayer(p.get("L", f"L{len(lay.stackup)}"), "copper", t or 35e-6))
+                    if kind == "PLANE":
+                        planes.append(lay.stackup[-1].name)
                 elif kind == "DIELECTRIC":
                     k += 1
                     er = float(p.get("C", p.get("ER", 4.3)))
@@ -159,16 +165,29 @@ def read_hyp(path):
 
     # strip masks/outer dielectrics so the stack starts and ends with copper
     cu = [k for k, l in enumerate(lay.stackup) if l.kind == "copper"]
-    if not cu:
-        raise ValueError("file has no STACKUP with signal layers")
-    lay.stackup = lay.stackup[cu[0]:cu[-1] + 1]
+    if not cu:                                   # no STACKUP: the layers the nets name, evenly spaced
+        names = list(dict.fromkeys(m.group(1) or m.group(2) for m in
+                                   re.finditer(r'\bL\s*=\s*(?:"([^"]*)"|([^\s(){}]+))', text)))
+        if not names:
+            raise ValueError("file has no STACKUP and names no layer")
+        lay.default_stackup(names)
+    else:
+        lay.stackup = lay.stackup[cu[0]:cu[-1] + 1]
     copper = lay.copper_layers
+    by_lower = {c.lower(): c for c in copper}
+
+    def on(p, key="L"):
+        """Copper layer a record names (case of the name as in the stackup), or None."""
+        return by_lower.get(str(p.get(key, "")).lower())
+
+    def pads_lower(pads):
+        return {k.lower(): v for k, v in pads.items()}
 
     def stack_layers(ps):
         drill, pads = ps
         out = []
         for name in copper:
-            entry = pads.get(name) or pads.get("MDEF")
+            entry = pads.get(name) or pads_lower(pads).get(name.lower()) or pads.get("MDEF")
             if entry and entry[1] > 0:
                 out.append((name, entry))
         return drill, out
@@ -181,22 +200,25 @@ def read_hyp(path):
             net = ""
         for r in records:
             kind, p = r.split(None, 1)[0].upper(), _params(r)
-            if kind == "SEG" and p.get("L") in copper:
-                lay.tracks.append(Track(p["L"], net, f(p, "X1"), f(p, "Y1"), f(p, "X2"), f(p, "Y2"), f(p, "W")))
-            elif kind == "ARC" and p.get("L") in copper:
+            if kind == "SEG" and on(p):
+                lay.tracks.append(Track(on(p), net, f(p, "X1"), f(p, "Y1"), f(p, "X2"), f(p, "Y2"), f(p, "W")))
+            elif kind == "ARC" and on(p):
                 pts = _arc(f(p, "X1"), f(p, "Y1"), f(p, "X2"), f(p, "Y2"), f(p, "XC"), f(p, "YC"))
                 for a, b in zip(pts[:-1], pts[1:]):
-                    lay.tracks.append(Track(p["L"], net, a[0], a[1], b[0], b[1], f(p, "W")))
+                    lay.tracks.append(Track(on(p), net, a[0], a[1], b[0], b[1], f(p, "W")))
             elif kind in ("VIA", "PIN"):
                 ps = padstacks.get(p.get("P", ""))
                 x, y = f(p, "X"), f(p, "Y")
                 if ps is None:
                     if kind == "VIA" and "D" in p:        # deprecated inline via
-                        lay.vias.append(Via(net, x, y, f(p, "S") or f(p, "D") * 2, f(p, "D"),
-                                            (p.get("L1", copper[0]), p.get("L2", copper[-1]))))
+                        lay.vias.append(Via(net, x, y, f(p, "S1X") or f(p, "S2X") or f(p, "S") or f(p, "D") * 2,
+                                            f(p, "D"), (on(p, "L1") or copper[0], on(p, "L2") or copper[-1])))
+                    else:
+                        lost += 1
                     continue
                 drill, layers = stack_layers(ps)
                 if not layers:
+                    lost += 1
                     continue
                 names = [l for l, _ in layers]
                 shape, sx, sy, ang = layers[0][1]
@@ -204,12 +226,14 @@ def read_hyp(path):
                     lay.vias.append(Via(net, x, y, max(sx, sy), drill, (names[0], names[-1])))
                 else:
                     ref, _, num = p.get("R", "").partition(".")
-                    sh = ("circle" if abs(sx - sy) < 1e-9 else "oval") if shape == 0 else "rect"
+                    sh = ("circle" if abs(sx - sy) < 1e-9 else "oval") if shape in (0, 2) else "rect"
                     pad = Pad(net, names, x, y, sh, sx, sy, ang, drill, ref, num)
                     lay.pads.append(pad)
                     comp = lay.components.setdefault(ref, Component(ref))
                     comp.pads.append(pad)
         for cheader, crecords, _ in children:
+            if not cheader.split():
+                continue
             ckind = cheader.split(None, 1)[0].upper()
             p = _params(cheader)
             pts = [(f(p, "X"), f(p, "Y"))]
@@ -218,21 +242,31 @@ def read_hyp(path):
                 if rk == "LINE":
                     pts.append((f(q, "X"), f(q, "Y")))
                 elif rk == "CURVE":
-                    pts.extend(_arc(f(q, "X1"), f(q, "Y1"), f(q, "X2"), f(q, "Y2"), f(q, "XC"), f(q, "YC"))[1:])
+                    pts.extend(_arc(f(q, "X1"), f(q, "Y1"), f(q, "X2"), f(q, "Y2"), f(q, "XC"), f(q, "YC"),
+                                    clockwise=False)[1:])
             arr = np.array(pts)
-            if len(arr) > 1 and np.allclose(arr[0], arr[-1]):
+            if ckind != "POLYLINE" and len(arr) > 1 and np.allclose(arr[0], arr[-1]):
                 arr = arr[:-1]
-            if ckind == "POLYGON" and p.get("L") in copper and len(arr) >= 3:
-                poly = Polygon(p["L"], net, arr)
+            if ckind == "POLYGON" and on(p) and len(arr) >= 3:
+                poly = Polygon(on(p), net, arr)
                 lay.polygons.append(poly)
                 voids.setdefault(p.get("ID"), []).append(poly)
             elif ckind == "POLYVOID" and len(arr) >= 3:
-                for poly in voids.get(p.get("ID"), []):
-                    poly.holes.append(arr)
-            elif ckind == "POLYLINE" and p.get("L") in copper:
+                loose_voids.append((p.get("ID"), arr))       # its polygon may come later in the file
+            elif ckind == "POLYLINE" and on(p):
                 for a, b in zip(arr[:-1], arr[1:]):
-                    lay.tracks.append(Track(p["L"], net, a[0], a[1], b[0], b[1], f(p, "W")))
+                    lay.tracks.append(Track(on(p), net, a[0], a[1], b[0], b[1], f(p, "W")))
 
+    for pid, arr in loose_voids:
+        for poly in voids.get(pid, []):
+            poly.holes.append(arr)
+    if lost:
+        lay.warnings.append(f"{lost} pin(s) or via(s) name a pad stack that is not in the file, or one with "
+                            "no copper on a layer of the board, and were left out")
+    bare = [n for n in planes if not any(q.layer == n for q in lay.polygons)]
+    if bare:
+        lay.warnings.append("plane layer(s) with no copper drawn in the file were left empty: "
+                            + ", ".join(bare) + " (draw them as pours before the export)")
     lay.outline = chain_loops(edges, tol=2e-6)
     for comp in lay.components.values():
         if comp.pads:

@@ -1619,3 +1619,33 @@ def test_scan_cuts_a_track_where_its_reference_changes():
                        n_layers=2, d=0.2e-3)
     r = ImpedanceScan(ends, nets=["S"]).run()
     assert abs(sum(s.length for s in r.segments if s.kind == "none") - 15e-3) < 1.5e-3
+
+
+def test_hyp_constructs_of_other_exporters(tmp_path):
+    """Hand-made in the format as other tools write it (found by review, no real sample at hand)."""
+    text = """{VERSION=2.14}
+{UNITS=ENGLISH LENGTH}
+{BOARD (PERIMETER_SEGMENT X1=0 Y1=0 X2=1 Y2=0) (PERIMETER_ARC X1=1 Y1=0 X2=1 Y2=1 XC=1 YC=0.5 R=0.5)
+ (PERIMETER_SEGMENT X1=1 Y1=1 X2=0 Y2=1) (PERIMETER_SEGMENT X1=0 Y1=1 X2=0 Y2=0) () }
+{STACKUP (SIGNAL T=0.0014 L="TOP") (DIELECTRIC T=0.06 C=4.5) (PLANE T=0.0014 L="GNDPLANE")
+ (DIELECTRIC T=0.06 C=4.5) (SIGNAL T=0.0014 L="BOT")}
+{PADSTACK=P1, 0 (TOP, 2, 0.06, 0.02, 90)}
+{NET=SIG (SEG X1=0.1 Y1=0.1 X2=0.5 Y2=0.1 W=0.01 L="top") (PIN X=0.1 Y=0.1 R="U1.1" P=P1)
+ (PIN X=0.5 Y=0.1 R="U1.9" P=NOPE) (VIA X=0.3 Y=0.1 D=0.012 L1="TOP" L2="BOT" S1X=0.03 S1Y=0.03)
+ {POLYVOID ID=7 X=0.3 Y=0.5 (LINE X=0.4 Y=0.5) (LINE X=0.4 Y=0.6) (LINE X=0.3 Y=0.6) (LINE X=0.3 Y=0.5)}
+ {POLYGON L="BOT" T=POUR W=0.0 ID=7 X=0.2 Y=0.4 (LINE X=0.6 Y=0.4) (LINE X=0.6 Y=0.7) (LINE X=0.2 Y=0.7) (LINE X=0.2 Y=0.4)}
+ {POLYLINE L="TOP" W=0.01 X=0.6 Y=0.2 (LINE X=0.8 Y=0.2) (LINE X=0.8 Y=0.3) (LINE X=0.6 Y=0.3) (LINE X=0.6 Y=0.2)}
+}
+{END}
+"""
+    p = tmp_path / "other.hyp"
+    p.write_text(text)
+    lay = read_layout(str(p))
+    x, y = lay.outline[0][:, 0], lay.outline[0][:, 1]
+    area = 0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 25.4e-3**2
+    assert abs(area - (1 + np.pi / 8)) < 0.01                 # the perimeter arc runs counter-clockwise
+    assert len(lay.tracks) == 5 and {t.layer for t in lay.tracks} == {"TOP"}     # "top" is TOP; closed polyline
+    assert [(q.shape, q.name) for q in lay.pads] == [("oval", "U1.1")]
+    assert abs(lay.vias[0].size - 0.03 * 25.4e-3) < 1e-9
+    assert len(lay.polygons[0].holes) == 1                    # the void came before its polygon
+    assert any("pad stack" in w for w in lay.warnings) and any("GNDPLANE" in w for w in lay.warnings)
