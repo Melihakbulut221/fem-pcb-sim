@@ -137,6 +137,34 @@ def test_strip_resistance_matches_formula():
     assert abs(sum(r.source_current.values()) - 2.0) < 1e-6
 
 
+@pytest.mark.parametrize("angle", [0.0, 30.0, 45.0])
+@pytest.mark.parametrize("width", [0.2, 0.5])
+def test_thin_track_resistance_does_not_depend_on_the_grid(angle, width):
+    """Tracks are painted by area coverage: narrower than two cells, and at
+    any angle, they keep the resistance of the real track."""
+    length = 20.0
+    c, s = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+    ratios = []
+    for pitch in (0.1e-3, 0.15e-3):
+        lay = Layout("t")
+        lay.stackup = [StackLayer("F.Cu", "copper", 35e-6)]
+        lay.outline = [rect(0, 0, 30, 30)]
+        ends = ((5.0, 5.0), (5.0 + length * c, 5.0 + length * s))
+        lay.tracks.append(Track("F.Cu", "V", ends[0][0] * MM, ends[0][1] * MM, ends[1][0] * MM, ends[1][1] * MM,
+                                width * MM))
+        for ref, (x, y) in zip("AB", ends):
+            p = Pad("V", ("F.Cu",), x * MM, y * MM, "circle", width * MM, width * MM, 0.0, 0.0, ref, "1")
+            comp = Component(ref, "", "", x * MM, y * MM)
+            comp.pads.append(p)
+            lay.pads.append(p)
+            lay.components[ref] = comp
+        an = DCAnalysis(lay, "V", pitch=pitch)
+        an.add_source("A", 1.0).add_sink("B", 1.0)
+        drop = 1.0 - an.solve().sink_voltage["B"][0]
+        ratios.append(drop / (RHO * length * MM / (width * MM * 35e-6)))
+    assert all(0.95 < r < 1.03 for r in ratios), ratios
+
+
 def test_via_carries_the_current_between_layers():
     lay = strip_board(20.0, 4.0)
     lay.polygons[0] = Polygon("F.Cu", "V", rect(0, -2, 9, 2))            # top half
@@ -407,3 +435,71 @@ def test_gui_serves_and_opens_the_demo():
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ------------------------------------------------- real file formats on disk
+DATA = os.path.join(HERE, "data")
+
+
+def _check_mini(lay):
+    assert lay.copper_layers == ["F.Cu", "B.Cu"]
+    assert lay.nets == ["GND", "VCC"]
+    assert len(lay.vias) == 1 and len(lay.pads) == 4 and len(lay.polygons) == 1
+    assert sum(t.net == "VCC" for t in lay.tracks) == 5
+    assert np.allclose(lay.bbox, (0.0, -20e-3, 40e-3, 0.0), atol=1e-4)       # y is flipped to point up
+    assert abs(lay.thickness - 1.58e-3) < 1e-5
+    die = [l for l in lay.stackup if l.kind == "dielectric"][0]
+    assert die.eps_r == pytest.approx(4.5) and die.thickness == pytest.approx(1.51e-3)
+    pads = {p.name: p for p in lay.pads}
+    assert np.allclose((pads["R1.1"].x, pads["R1.1"].y), (9.2e-3, -10e-3), atol=1e-6)
+    assert np.allclose((pads["J1.2"].x, pads["J1.2"].y), (30e-3, -7.46e-3), atol=1e-6)   # footprint turned 90 deg
+    assert pads["J1.1"].drill == pytest.approx(1e-3) and set(pads["J1.1"].layers) == {"F.Cu", "B.Cu"}
+    assert pads["R1.2"].net == "GND"
+    # 0.5 mm track: 2 + 10.8 mm on top, a via, 5 + 7 + 4.24 mm on the bottom
+    an = DCAnalysis(lay, "VCC", pitch=0.1e-3)
+    an.add_source("J1.1", 5.0).add_sink("R1.1", 0.2)
+    r = an.solve()
+    expect = 0.2 * RHO * (2 + 10.8 + 5 + 7 + 4.243) * MM / (0.5e-3 * 35e-6)
+    drop = 5.0 - r.sink_voltage["R1.1"][0]
+    assert abs(drop - expect) < 0.06 * expect
+    assert len(r.vias) >= 1 and abs(r.via_max - 0.2) < 0.01
+
+
+def test_kicad_7_file():
+    lay = read_layout(os.path.join(DATA, "mini_v7.kicad_pcb"))
+    _check_mini(lay)
+    assert lay.components["R1"].value == "10k" and lay.components["J1"].side == "top"
+
+
+def test_kicad_new_style_nets_and_properties(tmp_path):
+    """KiCad 9/10 write nets by name and the reference as a property."""
+    text = open(os.path.join(DATA, "mini_v7.kicad_pcb")).read()
+    text = text.replace('(net 1 "VCC")', '(net "VCC")').replace('(net 2 "GND")', '(net "GND")')
+    text = text.replace("(net 1)", '(net "VCC")').replace("(net 2)", '(net "GND")')
+    text = text.replace('(net 0 "")\n', "").replace('  (net "VCC")\n  (net "GND")\n', "", 1)
+    text = text.replace('(fp_text reference "R1"', '(property "Reference" "R1"')
+    text = text.replace('(fp_text value "10k"', '(property "Value" "10k"')
+    text = text.replace('(fp_text reference "J1"', '(property "Reference" "J1"')
+    text = text.replace("(version 20221018)", "(version 20250114)")
+    path = tmp_path / "mini_v9.kicad_pcb"
+    path.write_text(text)
+    lay = read_layout(str(path))
+    _check_mini(lay)
+    assert lay.components["R1"].value == "10k"
+
+
+def test_ipc2581_exported_by_kicad():
+    """The same board exported by KiCad 10 as IPC-2581 revision C."""
+    lay = read_layout(os.path.join(DATA, "mini_ipc2581.xml"))
+    _check_mini(lay)
+    assert set(lay.components) == {"R1", "J1"}
+
+
+def test_unfilled_zone_warning(tmp_path):
+    text = open(os.path.join(DATA, "mini_v7.kicad_pcb")).read()
+    a = text.index("    (filled_polygon")
+    b = text.index("\n", a)
+    path = tmp_path / "unfilled.kicad_pcb"
+    path.write_text(text[:a] + text[b + 1:])
+    lay = read_layout(str(path))
+    assert any("not filled" in w for w in lay.warnings)

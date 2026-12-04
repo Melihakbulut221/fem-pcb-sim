@@ -111,11 +111,20 @@ class Grid:
         self._paint(fill, i0, j0, mask, value=value)
 
     def paint_segment(self, fill, xa, ya, xb, yb, width):
-        """Stadium (thick line).  Thin lines are widened to stay connected."""
-        r_true = 0.5 * width
-        r = max(r_true, 0.75 * self.pitch)
-        value = min(1.0, r_true / r) if r_true < r else 1.0
-        i0, i1, j0, j1 = self._window(min(xa, xb) - r, min(ya, yb) - r, max(xa, xb) + r, max(ya, yb) + r)
+        """Stadium (thick line), painted by area coverage.
+
+        A cell gets the fraction of it that the track covers, estimated from
+        the distance of its centre to the track axis with a ramp one cell
+        wide.  Summed across the track the coverage equals width / pitch for
+        any position of the track on the grid, so the conductance of a track
+        does not depend on how it falls on the raster.  Tracks narrower than
+        a cell keep that property through a reduced peak value.
+        """
+        r = 0.5 * width
+        p = self.pitch
+        reach = r + 0.5 * p
+        i0, i1, j0, j1 = self._window(min(xa, xb) - reach, min(ya, yb) - reach,
+                                      max(xa, xb) + reach, max(ya, yb) + reach)
         if i1 <= i0 or j1 <= j0:
             return
         X = self.xc[i0:i1, None]
@@ -123,8 +132,12 @@ class Grid:
         dx, dy = xb - xa, yb - ya
         l2 = dx * dx + dy * dy
         t = np.clip(((X - xa) * dx + (Y - ya) * dy) / l2, 0.0, 1.0) if l2 > 0 else 0.0
-        d2 = (X - xa - t * dx) ** 2 + (Y - ya - t * dy) ** 2
-        self._paint(fill, i0, j0, d2 <= r * r, value)
+        d = np.sqrt((X - xa - t * dx) ** 2 + (Y - ya - t * dy) ** 2)
+        cover = np.clip(0.5 + (r - d) / p, 0.0, 1.0)
+        if r < 0.5 * p:                      # ramp area (p/2 + r)^2 / p must equal the width 2 r
+            cover *= 2.0 * r * p / (0.5 * p + r) ** 2
+        view = fill[i0:i1, j0:j1]
+        np.maximum(view, cover, out=view)
 
     def paint_circle(self, fill, x, y, diameter):
         self.paint_segment(fill, x, y, x, y, diameter)

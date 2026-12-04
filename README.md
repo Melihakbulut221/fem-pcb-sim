@@ -73,7 +73,7 @@ fempcb demo board: FAIL (12 of 18 checks pass)
     [FAIL] CLK length over a plane gap: 2.452 mm (limit 0 mm)
     [FAIL] USB_P manufacturing yield: 97.33 % (limit 99 %) - 3-sigma range 84.3 .. 102.0 ohm on F.Cu
   plane impedance +3V3
-    [FAIL] |Z| at U2 up to 200 MHz: 352.6 mohm (limit 165 mohm) - worst at 196 MHz
+    [FAIL] |Z| at U2 up to 200 MHz: 367.6 mohm (limit 165 mohm) - worst at 196 MHz
 ```
 
 The full page it writes: [docs/demo_report.html](docs/demo_report.html)
@@ -200,7 +200,7 @@ position.
 
 ## Validation
 
-`pytest` runs 64 tests. Those with a closed-form reference:
+`pytest` runs 74 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -208,6 +208,8 @@ position.
 | Microstrip, w/h = 0.5 to 4 | Hammerstad–Jensen | better than 1 % |
 | Parallel-plate line: C, L, skin-effect R | exact | 1e-9 |
 | Copper strip between two pads, from a layout | ρ L / (W t) | better than 3 % at 0.25 mm pitch |
+| 0.2 and 0.5 mm tracks at 0°, 30°, 45°, two grid pitches | ρ L / (W t) | 5 % |
+| KiCad 7 file, the same in KiCad 10 syntax, and its IPC-2581 export by KiCad | same nets, pads, stackup; DC drop of a routed track with a via against ρ L / (W t) | 6 % |
 | Two layers joined by two vias | current shared equally, total conserved | 2 % |
 | Board with one heat source | energy balance; mean rise = P / (h A) | 1e-6; 15 % |
 | Radiation | energy balance with the T⁴ law | 0.3 % |
@@ -223,9 +225,10 @@ repository yet.
 
 ## Limits
 
-- The board is rasterised (default about 0.15 to 0.5 mm). Features narrower
-  than a cell keep their conductance but not their shape; current crowding at
-  a sharp corner is averaged over 1 mm for the density check.
+- The board is rasterised (default about 0.15 to 0.5 mm). Tracks are painted
+  by area coverage, so a track narrower than a cell keeps its resistance at
+  any angle, but two such tracks of one net closer than a cell merge. Current
+  crowding at a sharp corner is averaged over 1 mm for the density check.
 - DC drop is per net. Return current in ground is a second run with the
   ground net.
 - Temperature uses uniform convection coefficients (steady state, plus an
