@@ -1549,3 +1549,23 @@ def test_places_are_printed_the_way_the_kicad_editor_counts_them(tmp_path):
                                   "sinks": [{"pads": snk.name, "current": 0.5}]}]})
     ats = [c["at"]["y_mm"] for c in res.to_dict()["checks"] if c.get("at")]
     assert ats and all(y > 0 for y in ats)                   # the file's own sign in the output
+
+
+def test_radiation_of_a_hot_board_meets_the_energy_balance():
+    """Radiation alone, and a hot board in still air: the lagged iteration used to diverge here."""
+    from scipy.optimize import brentq
+    sb, area = 5.670374419e-8, 2 * 0.06 * 0.04
+    for h, power, e in ((0.0, 10.0, 0.9), (10.0, 24.0, 0.9), (0.0, 1.0, 0.3)):
+        lay = Layout("hot")
+        lay.stackup = [StackLayer("F.Cu", "copper", 35e-6), StackLayer("d", "dielectric", 1.5e-3, 4.3, 0.02),
+                       StackLayer("B.Cu", "copper", 35e-6)]
+        box = np.array([[0, 0], [60, 0], [60, 40], [0, 40]]) * 1e-3
+        lay.outline = [box]
+        lay.polygons = [Polygon("F.Cu", "GND", box), Polygon("B.Cu", "GND", box)]
+        lay.components["U1"] = Component("U1", "", "", 0.03, 0.02, 0.0, "top", (0.0005, 0.0005, 0.0595, 0.0395))
+        th = ThermalAnalysis(lay, h_top=h, h_bot=h, t_amb=25.0, emissivity=e)
+        th.set_power("U1", power)
+        r = th.solve()
+        want = brentq(lambda t: h * area * (t - 298.15) + e * sb * area * (t**4 - 298.15**4) - power, 298, 2000) - 273.15
+        mean = float(np.mean([np.nanmean(v) for v in r.temperature.values()]))
+        assert abs(mean - want) < 0.01 * (want - 25.0) and not r.warnings

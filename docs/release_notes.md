@@ -12,13 +12,20 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.10.2-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.2-py3-none-any.whl matplotlib` |
+| `fempcb-0.10.3-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.10.3-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
 
-**New in 0.10.2**
+**New in 0.10.3**
+
+- Thermal: the radiation solve no longer drifts away on hot boards. Above about 180 °C in still air, or about 105 °C with radiation as the only cooling (vacuum, conduction-cooled cards), earlier versions could report a temperature far too low. It now meets the energy balance within 1 % in those cases and warns if it ever stops short of convergence. Found by checking the solvers against closed-form results; the other eight comparisons (IPC-2221B table, capacitor mounting inductance, plane cavity, eye diagram, delay, return vias, convection, cooling suggestion, drop with return) agreed
+- Places in the report and the JSON output are printed as the KiCad editor counts them (y downwards) for KiCad boards
+- `init` names the likely rails it could not guess a source and load for
+- Plane impedance refuses a net that is routed rather than poured, instead of printing a meaningless figure
+
+**In 0.10.2**
 
 Found by trying the program the way a first user would:
 

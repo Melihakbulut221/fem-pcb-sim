@@ -209,6 +209,8 @@ def _cmd_init(a):
         json.dump(proj, fh, indent=2)
     print(f"wrote {out}")
     print(f"  {len(proj['rails'])} rails guessed: " + ", ".join(r["net"] for r in proj["rails"]))
+    if proj.get("note"):
+        print(f"  {proj['note']}")
     print("  the voltages, currents and powers are placeholders: edit them, then\n"
           f"  fempcb run {out}")
     return 0

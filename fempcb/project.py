@@ -926,10 +926,11 @@ def starter_project(board_path, layout=None):
     """A project dict with guessed rails for ``fempcb init``; the voltages
     and currents are placeholders to be edited."""
     layout = layout or read_layout(board_path)
-    rails = []
+    rails, left_out = [], []
     for net in power_net_candidates(layout):
         srcs, loads = _guess_ends(layout, net)
         if not srcs or not loads:
+            left_out.append(net)
             continue
         m = re.search(r"(\d+)V(\d*)", net.upper())
         volt = float(f"{m.group(1)}.{m.group(2) or 0}") if m else 5.0
@@ -965,4 +966,7 @@ def starter_project(board_path, layout=None):
                                "max_skew_ps": 5.0})
         if groups:
             proj["timing"] = groups
+    if left_out:
+        proj["note"] = ("likely rails with no source and load that could be guessed, add them by hand: "
+                        + ", ".join(left_out[:12]))
     return proj

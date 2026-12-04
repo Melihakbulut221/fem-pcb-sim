@@ -261,7 +261,7 @@ position.
 
 ## Validation
 
-`pytest` runs 111 tests. Those with a closed-form reference:
+`pytest` runs 112 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -321,6 +321,9 @@ repository yet.
 - Plane impedance uses the layer pair with the largest capacitance of the net
   and one loop inductance for every capacitor (from its mounting, unless set). A routed
   rail with no pour is outside the model and is flagged.
+- A decoupling capacitor joins the plane model at one cell, so the spreading
+  inductance of the plane around it depends a little on the raster (small for
+  thin plane dielectrics, larger for a 1 mm core).
 - Conductors are rectangles; the etch angle is not modelled.
 
 ## Status

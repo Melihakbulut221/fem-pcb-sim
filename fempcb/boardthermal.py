@@ -263,7 +263,7 @@ class ThermalAnalysis:
         dt = float(dt or t_end / steps)
         return self.solve(_transient=(float(t_end), dt, t_start))
 
-    def solve(self, max_iter=20, tol=0.01, _transient=None):
+    def solve(self, max_iter=60, tol=0.01, _transient=None):
         """Solve the temperature field (iterating when radiation is on)."""
         lay = self.layout
         grid, board, mesh, tri_cell, ids, copper, fills, blocks, couple = self._build()
@@ -381,12 +381,12 @@ class ThermalAnalysis:
         r0 = rhs + film * self.t_amb + sink_g * sink_t
         key = (repr(self.parts), repr(self.heatsinks), repr(self.edges), repr(self.mounts), self.h_top, self.h_bot,
                self.emissivity, self.t_amb)
-        if _transient is not None or self._lu is None or self._lu[0] != key:
+        if True:                                             # the matrix is cheap, its factors are kept
             A = (K + sp.coo_matrix((np.concatenate([np.atleast_1d(v) for v in vals]) if vals else [],
                                     (np.concatenate([np.atleast_1d(v) for v in rows]) if rows else [],
                                      np.concatenate([np.atleast_1d(v) for v in cols]) if cols else [])),
                                    shape=(n, n)).tocsr() + sp.diags(d)).tocsr()
-            if _transient is None:
+            if _transient is None and (self._lu is None or self._lu[0] != key):
                 self._lu = (key, fem.factor(A))
         area2 = np.concatenate([area_node, area_node])
         history = None
@@ -423,12 +423,13 @@ class ThermalAnalysis:
             lu = self._lu[1]
             temp = np.full(n, self.t_amb)
             h_rad = np.full(2 * m, h0)
-        iterations = 0
+        iterations, change, last = 0, 0.0, np.inf
+        h_lin = np.full(2 * m, h0)                           # radiation coefficient that sits in the matrix
         for iterations in range(1, max_iter + 1):
             r = r0.copy()
             if self.emissivity > 0:
                 surf = np.concatenate([temp[top:top + m], temp[bot:bot + m]])
-                corr = (h0 - h_rad) * area2 * (surf - self.t_amb)
+                corr = (h_lin - h0) * area2 * self.t_amb + (h_lin - h_rad) * area2 * (surf - self.t_amb)
                 r[top:top + m] += corr[:m]
                 r[bot:bot + m] += corr[m:]
             new = lu.solve(r)
@@ -436,10 +437,27 @@ class ThermalAnalysis:
             temp = new
             if self.emissivity <= 0:
                 break
-            surf = np.concatenate([temp[top:top + m], temp[bot:bot + m]]) + 273.15
-            h_rad = self.emissivity * SIGMA_SB * (surf**2 + ta**2) * (surf + ta)
+            surf = np.maximum(np.concatenate([temp[top:top + m], temp[bot:bot + m]]) + 273.15, 1.0)
+            h_new = self.emissivity * SIGMA_SB * (surf**2 + ta**2) * (surf + ta)
             if change < tol:
                 break
+            if change > 0.5 * last or iterations % 6 == 0:
+                # The lagged correction only converges while the true coefficient stays near the
+                # one in the matrix (a hot board, or radiation alone, leaves that range): put the
+                # current one into the matrix and factor again.
+                h_rad = 0.5 * (h_rad + h_new) if change > last else h_new
+                extra = np.zeros(n)
+                extra[top:top + m] = (h_rad[:m] - h0) * area_node
+                extra[bot:bot + m] = (h_rad[m:] - h0) * area_node
+                lu = fem.factor((A + sp.diags(extra)).tocsr())
+                h_lin = h_rad.copy()
+                last = np.inf
+            else:
+                h_rad = h_new
+                last = change
+        if self.emissivity > 0 and _transient is None and change >= tol:
+            warnings.append(f"the radiation iteration stopped {change:.2g} K from convergence after {iterations} "
+                            "passes: the temperatures are not reliable")
 
         res_t = {}
         for k, name in enumerate(copper):
