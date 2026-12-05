@@ -9,14 +9,18 @@ report that marks the failures on the board.
 | File | For |
 |---|---|
 | `fempcb-windows-x86_64.exe` | Windows: double-click for the browser interface, or use from a terminal |
-| `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
+| `fempcb-macos-arm64.tar.gz` | macOS on Apple silicon: `tar -xzf fempcb-macos-arm64.tar.gz && xattr -dr com.apple.quarantine fempcb`, then run `fempcb/fempcb` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.11.5-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.5-py3-none-any.whl matplotlib` |
+| `fempcb-0.11.6-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.6-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
+
+**New in 0.11.6**
+
+- The macOS program starts at once: it is now a folder in a `.tar.gz` instead of a single file. The single file unpacked itself at every start and macOS checked every library again, about 20 seconds each time on a real Mac. The KiCad plugin also finds the unpacked folder
 
 **New in 0.11.5**
 

@@ -33,13 +33,15 @@ your computer.
 | System | File | First start |
 |---|---|---|
 | Windows | `fempcb-windows-x86_64.exe` | double-click; SmartScreen may ask once because the file is not signed |
-| macOS (Apple silicon) | `fempcb-macos-arm64` | `chmod +x fempcb-macos-arm64 && xattr -d com.apple.quarantine fempcb-macos-arm64` |
+| macOS (Apple silicon) | `fempcb-macos-arm64.tar.gz` | `tar -xzf fempcb-macos-arm64.tar.gz && xattr -dr com.apple.quarantine fempcb`, then run `fempcb/fempcb` (keep the folder together) |
 | Linux | `fempcb-linux-x86_64` | `chmod +x fempcb-linux-x86_64` |
 
 Started without arguments it opens the browser interface. From a terminal it
-is the same `fempcb` command described below. The program is a single file
-that unpacks itself at every start: on the Mac it was tried on, that takes
-about 20 seconds before anything is printed. The pip install starts at once.
+is the same `fempcb` command described below. On macOS the program is a
+folder rather than a single file: a one-file program unpacks itself at every
+start and macOS then checks every library again, which took about 20 seconds
+on the Mac it was tried on. The Windows and Linux programs are single files
+(about 3 s and 1.5 s to start on the build machines).
 
 **With Python** (3.10 or newer):
 

@@ -62,6 +62,6 @@ from passing to failing.
 ## With pip instead of the program
 
 ```bash
-pip install https://github.com/Melihakbulut221/fem-pcb-sim/releases/latest/download/fempcb-0.11.5-py3-none-any.whl matplotlib
+pip install https://github.com/Melihakbulut221/fem-pcb-sim/releases/latest/download/fempcb-0.11.6-py3-none-any.whl matplotlib
 fempcb run hardware/board.fempcb.json
 ```

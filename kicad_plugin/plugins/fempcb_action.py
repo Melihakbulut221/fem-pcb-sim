@@ -1,8 +1,8 @@
 """KiCad action plugin: open the board that is being edited in fempcb.
 
 The plugin itself is a launcher.  It looks for the fempcb program in this
-order: the FEMPCB_EXE environment variable, a copy placed next to this file,
-the PATH and the usual install folders, and finally a fempcb package
+order: the FEMPCB_EXE environment variable, a copy (or the unpacked ``fempcb``
+folder) placed next to this file, the PATH and the usual install folders, and finally a fempcb package
 importable by KiCad's own Python.
 """
 import os
@@ -29,9 +29,11 @@ def find_program():
     cands += [os.path.join(HERE, n) for n in names]
     cands += [shutil.which(n) for n in names]
     home = os.path.expanduser("~")
+    cands += [os.path.join(HERE, "fempcb", n) for n in names]      # the unpacked folder of the macOS download
     for folder in (os.path.join(home, ".local", "bin"), "/usr/local/bin", "/opt/homebrew/bin",
-                   os.path.join(home, "Applications"), os.path.join(home, "bin")):
+                   os.path.join(home, "Applications"), "/Applications", os.path.join(home, "bin")):
         cands += [os.path.join(folder, n) for n in names]
+        cands += [os.path.join(folder, "fempcb", n) for n in names]
     for c in cands:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c

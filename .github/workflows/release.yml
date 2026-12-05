@@ -16,7 +16,8 @@ jobs:
           - os: windows-latest
             asset: fempcb-windows-x86_64.exe
           - os: macos-latest
-            asset: fempcb-macos-arm64
+            asset: fempcb-macos-arm64.tar.gz
+            folder: true        # a one-file program is checked again by macOS at every start (about 20 s)
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -27,15 +28,16 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install . matplotlib pyinstaller
-      - name: Build one-file program
+      - name: Build the program
         run: >
-          pyinstaller --onefile --name fempcb --collect-data fempcb
+          pyinstaller ${{ matrix.folder && '--onedir' || '--onefile' }} --name fempcb --collect-data fempcb
           --exclude-module tkinter --exclude-module PyQt5 --exclude-module PySide6
           packaging/fempcb_app.py
       - name: Smoke test
         run: |
           EXE=dist/fempcb
           [ -f dist/fempcb.exe ] && EXE=dist/fempcb.exe
+          [ -d dist/fempcb ] && EXE=dist/fempcb/fempcb
           "$EXE" --version
           "$EXE" demo smoke
           code=0
@@ -43,7 +45,7 @@ jobs:
           test "$code" -eq 1            # the demo board has planted faults
           test -s smoke/demo.fempcb.html
           grep -q '"passed": false' smoke/result.json
-          cp "$EXE" "${{ matrix.asset }}"
+          if [ -d dist/fempcb ]; then tar -czf "${{ matrix.asset }}" -C dist fempcb; else cp "$EXE" "${{ matrix.asset }}"; fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
