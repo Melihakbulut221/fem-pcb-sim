@@ -127,7 +127,7 @@ def _header(layer, net, comp=0xFFFF, poly=0xFFFF):
     return struct.pack("<BBBHHH", layer, 0x04, 0, net, poly, comp) + b"\x00" * 4
 
 
-def _streams(layout):
+def _streams(layout, as_pours=False):
     ids = _layer_ids(layout)
     nets, comps = _indices(layout)
     ni = lambda n: nets.get(n, 0xFFFF)
@@ -160,10 +160,14 @@ def _streams(layout):
         d += struct.pack("<B", 1 if p.drill > 0 else 0) + b"\x00" * (110 - len(d) - 1)
         ps.append(b"\x02" + _sub(bytes([len(nm)]) + nm) + _sub(b"") + _sub(b"") + _sub(b"") + _sub(d) + _sub(b""))
     s["Pads6"] = b"".join(ps)
-    rs = []
-    for poly in layout.polygons:
+    rs, pours = [], []
+    for k, poly in enumerate(layout.polygons):
         props = _line({"V7_LAYER": "", "KIND": 0, "ISBOARDCUTOUT": "FALSE"}).encode("latin-1") + b"\x00"
-        d = _header(ids[poly.layer], ni(poly.net))[:9] + b"\x00" * 5
+        if as_pours:     # as Altium stores poured copper: the region has no net, only the index of its polygon
+            pours.append(_text_rec({"NET": ni(poly.net), "POLYGONTYPE": "Polygon", "HATCHSTYLE": "Solid"}))
+            d = _header(ids[poly.layer], 0xFFFF, poly=k)[:9] + b"\x00" * 5
+        else:
+            d = _header(ids[poly.layer], ni(poly.net))[:9] + b"\x00" * 5
         d += struct.pack("<H", len(poly.holes)) + b"\x00" * 2
         d += struct.pack("<I", len(props)) + props
         d += struct.pack("<I", len(poly.points)) + (np.asarray(poly.points) / UNIT).astype("<f8").tobytes()
@@ -174,6 +178,9 @@ def _streams(layout):
     counts = {"Board6": 1, "Nets6": len(nets), "Components6": len(layout.components),
               "Tracks6": len(layout.tracks), "Vias6": len(layout.vias), "Pads6": len(layout.pads),
               "Regions6": len(layout.polygons)}
+    if as_pours:
+        s["Polygons6"] = b"".join(pours)
+        counts["Polygons6"] = len(pours)
     return s, counts
 
 
@@ -279,9 +286,10 @@ def write_compound(path, storages):
             fh.write(s)
 
 
-def write_altium_binary(layout, path):
-    """Write a Layout as a binary Altium ``.PcbDoc``."""
-    streams, counts = _streams(layout)
+def write_altium_binary(layout, path, as_pours=False):
+    """Write a Layout as a binary Altium ``.PcbDoc``.  With ``as_pours`` the
+    polygons are written the way Altium Designer stores poured copper."""
+    streams, counts = _streams(layout, as_pours)
     storages = {"FileHeader": {}}
     for name, data in streams.items():
         storages[name] = {"Header": struct.pack("<I", counts[name]), "Data": data}

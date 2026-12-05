@@ -1889,3 +1889,17 @@ def test_kicad_plugin_compiles_for_kicads_python():
     for name in ("__init__.py", "fempcb_action.py"):
         with open(os.path.join(base, name)) as fh:
             ast.parse(fh.read(), feature_version=(3, 9))
+
+
+def test_altium_poured_copper_takes_the_net_of_its_polygon(demo, tmp_path):
+    """Altium Designer stores poured copper without a net: the region points
+    at its polygon, and the polygon has the net.  (Found on a real board, the
+    HiFive1 rev B: every pour came out netless and the rails fell apart.)"""
+    from fempcb.layout.altium_write import write_altium_binary
+    path = str(tmp_path / "pours.PcbDoc")
+    write_altium_binary(demo, path, as_pours=True)
+    back = read_layout(path)
+    want = sorted((p.net, len(p.points)) for p in demo.polygons)
+    assert sorted((p.net, len(p.points)) for p in back.polygons) == want
+    assert all(p.net for p in back.polygons)
+    assert not any("no poured copper" in w for w in back.warnings)

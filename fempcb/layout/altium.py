@@ -402,6 +402,13 @@ def _read_binary(data, name):
         b.pad(nm, d[0], u16(d, 3), comp if comp != 0xFFFF else -1, i32(d, 13), i32(d, 17),
               i32(d, 21), i32(d, 25), d[49], i32(d, 45), f64(d, 52))
     bad_regions = 0
+    # copper poured by a polygon carries no net of its own: it has the index of its polygon, which has the net
+    pour_net = []
+    for q in _text_records(stream("Polygons6")):
+        try:
+            pour_net.append(int(q.get("NET", "")))
+        except ValueError:
+            pour_net.append(0xFFFF)
     for typ, (d,) in _subrecords(stream("Regions6")):
         if typ != 11 or len(d) < 26:
             continue
@@ -434,9 +441,12 @@ def _read_binary(data, name):
             continue
         if props.get("KIND", "0") != "0" or keepout(d) or len(pts) < 3:
             continue
-        if u16(d, 5) != 0xFFFF:
+        net_i, pour = u16(d, 3), u16(d, 5)
+        if pour != 0xFFFF:
             b.poured = True
-        b.region(d[0], u16(d, 3), pts.copy(), [h.copy() for h in holes if len(h) >= 3])
+            if net_i == 0xFFFF and pour < len(pour_net):
+                net_i = pour_net[pour]
+        b.region(d[0], net_i, pts.copy(), [h.copy() for h in holes if len(h) >= 3])
 
     lay = b.finish()
     if bad_regions:
@@ -444,7 +454,7 @@ def _read_binary(data, name):
     cutouts = [o for o in lay.outline[1:]] if b.outline_pts is not None else []
     if b.outline_pts is not None:
         lay.outline = [b.outline_pts] + cutouts
-    n_pours = sum(1 for _ in _text_records(stream("Polygons6")))
+    n_pours = len(pour_net)
     if n_pours and not b.poured:
         lay.warnings.append(f"{n_pours} polygon pour(s) have no poured copper in the file: "
                             "repour all polygons in Altium and save again")

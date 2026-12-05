@@ -12,11 +12,16 @@ report that marks the failures on the board.
 | `fempcb-macos-arm64` | macOS on Apple silicon: `chmod +x` it and clear quarantine with `xattr -d com.apple.quarantine fempcb-macos-arm64` |
 | `fempcb-linux-x86_64` | Linux: `chmod +x` it |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.11.4-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.4-py3-none-any.whl matplotlib` |
+| `fempcb-0.11.5-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.5-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
+
+**New in 0.11.5**
+
+- Altium `.PcbDoc`: poured copper now takes the net of its polygon. On a board saved by Altium Designer every pour used to come out without a net, so rails that run through pours were reported as broken. Found on the SiFive HiFive1 rev B, which now reads the same as through KiCad's own Altium importer (nets, tracks, vias, pads, pours)
+- The `.hyp` reader was checked on boards exported by Eagle, and the macOS program of 0.11.4 was run on a Mac; the README says what was and was not verified, and that the one-file program needs about 20 seconds to start
 
 **New in 0.11.4**
 

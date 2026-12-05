@@ -37,7 +37,9 @@ your computer.
 | Linux | `fempcb-linux-x86_64` | `chmod +x fempcb-linux-x86_64` |
 
 Started without arguments it opens the browser interface. From a terminal it
-is the same `fempcb` command described below.
+is the same `fempcb` command described below. The program is a single file
+that unpacks itself at every start: on the Mac it was tried on, that takes
+about 20 seconds before anything is printed. The pip install starts at once.
 
 **With Python** (3.10 or newer):
 
@@ -217,11 +219,17 @@ been tried. The same 24 boards were plotted as Gerber X2 with drill files by
 KiCad 10 and read back: the same nets, tracks and stackup, copper area per
 layer within 1.5 %, the DC drop of a rail within 6 % (parts without copper
 pads are not in a Gerber set, and two vias stacked on one spot come back as
-one). Gerber files of other tools have not been tried either. **The Altium
-reader has only been exercised on files written by this project's own writer,
-from the published record layout, not yet on a board saved by Altium
-Designer.** If a real `.PcbDoc` reads wrongly, please open an issue with the
-file, or export ODB++ or IPC-2581 from Altium in the meantime.
+one). Gerber files of other tools have not been tried either. The Altium
+reader was checked on one board saved by Altium Designer, the SiFive HiFive1
+rev B (`HiFive1.B01.PcbDoc` from the test data of the KiCad sources), against
+KiCad 10's own Altium importer: the same 78 nets, 1156 tracks and 247 vias,
+431 pads with the same net, size, shape, drill and place, the same pours per
+net, copper area per layer within 2 %. That board also showed a fault that is
+now fixed: poured copper came out without a net. One real board is not many:
+if a `.PcbDoc` reads wrongly, please open an issue with the file, or export
+ODB++ or IPC-2581 from Altium in the meantime. The `.hyp` reader was checked
+on three small boards exported by Eagle (the samples of hyp2mat): outline,
+stackup, pads, pours and their voids agree with the text of the files.
 
 ## How the answers are made
 
@@ -262,7 +270,7 @@ position.
 
 ## Validation
 
-`pytest` runs 131 tests. Those with a closed-form reference:
+`pytest` runs 132 tests. Those with a closed-form reference:
 
 | Case | Reference | Agreement |
 |---|---|---|
@@ -366,8 +374,11 @@ measured board for the DC drop or thermal checks yet.
 ## Status
 
 Version 0.11. Written and tested on macOS and in CI on Linux, Windows and
-macOS. What has *not* been verified yet: real Altium Designer files (see
-above), the button of the KiCad plugin clicked in KiCad's window (the plugin
+macOS; the macOS program of release 0.11.4 was downloaded and run on a Mac
+(demo, full run, report, browser interface: the same results as the source).
+What has *not* been verified yet: more than one board saved by Altium
+Designer, ODB++ and Gerber sets of tools other than KiCad, the Windows and
+Linux programs outside CI, the button of the KiCad plugin clicked in KiCad's window (the plugin
 itself is run under the Python of KiCad 10 with a loaded board), measured
 boards for DC drop and temperature. The numbers are first-pass engineering estimates of the kind a
 pre-layout calculator or a DC-drop screen gives, not sign-off.
