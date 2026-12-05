@@ -1,0 +1,30 @@
+name: startup-timing
+on:
+  workflow_dispatch:
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install . matplotlib pyinstaller
+      - name: Build both ways
+        run: |
+          OPTS="--name fempcb --collect-data fempcb --exclude-module tkinter --exclude-module PyQt5 --exclude-module PySide6"
+          pyinstaller --onefile --distpath one $OPTS packaging/fempcb_app.py
+          pyinstaller --onedir --distpath dir $OPTS packaging/fempcb_app.py
+          du -sh one dir
+      - name: Time the starts
+        run: |
+          X=""; [ -f one/fempcb.exe ] && X=".exe"
+          for k in 1 2 3; do s=$(date +%s.%N); one/fempcb$X --version; e=$(date +%s.%N); echo "onefile start $k: $(python -c "print(round($e-$s,2))") s"; done
+          for k in 1 2 3; do s=$(date +%s.%N); dir/fempcb/fempcb$X --version; e=$(date +%s.%N); echo "onedir start $k: $(python -c "print(round($e-$s,2))") s"; done
