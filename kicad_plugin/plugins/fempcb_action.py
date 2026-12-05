@@ -18,8 +18,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HELP = ("fempcb was not found.\n\n"
         "Download the fempcb program for your system from\n"
         "https://github.com/Melihakbulut221/fem-pcb-sim/releases\n"
-        "and either put it on your PATH, copy it next to this plugin\n"
-        "({here}), or point the FEMPCB_EXE environment variable at it.\n\n"
+        "and unpack it. Then either copy the unpacked fempcb folder next\n"
+        "to this plugin ({here}), put that folder on your PATH, or point\n"
+        "the FEMPCB_EXE environment variable at the program inside it.\n\n"
         'With Python:  pip install "fempcb[plot] @ git+https://github.com/Melihakbulut221/fem-pcb-sim"')
 
 
@@ -29,9 +30,11 @@ def find_program():
     cands += [os.path.join(HERE, n) for n in names]
     cands += [shutil.which(n) for n in names]
     home = os.path.expanduser("~")
-    cands += [os.path.join(HERE, "fempcb", n) for n in names]      # the unpacked folder of the macOS download
-    for folder in (os.path.join(home, ".local", "bin"), "/usr/local/bin", "/opt/homebrew/bin",
-                   os.path.join(home, "Applications"), "/Applications", os.path.join(home, "bin")):
+    cands += [os.path.join(HERE, "fempcb", n) for n in names]      # the unpacked folder of the download
+    places = [os.path.join(home, ".local", "bin"), "/usr/local/bin", "/opt/homebrew/bin", "/opt",
+              os.path.join(home, "Applications"), "/Applications", os.path.join(home, "bin"), home]
+    places += [os.environ[k] for k in ("LOCALAPPDATA", "ProgramFiles") if os.environ.get(k)]
+    for folder in places:
         cands += [os.path.join(folder, n) for n in names]
         cands += [os.path.join(folder, "fempcb", n) for n in names]
     for c in cands:

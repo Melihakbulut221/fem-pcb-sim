@@ -8,15 +8,19 @@ report that marks the failures on the board.
 
 | File | For |
 |---|---|
-| `fempcb-windows-x86_64.exe` | Windows: double-click for the browser interface, or use from a terminal |
+| `fempcb-windows-x86_64.zip` | Windows: extract it and double-click `fempcb\fempcb.exe` for the browser interface, or use it from a terminal |
 | `fempcb-macos-arm64.tar.gz` | macOS on Apple silicon: `tar -xzf fempcb-macos-arm64.tar.gz && xattr -dr com.apple.quarantine fempcb`, then run `fempcb/fempcb` |
-| `fempcb-linux-x86_64` | Linux: `chmod +x` it |
+| `fempcb-linux-x86_64.tar.gz` | Linux: `tar -xzf fempcb-linux-x86_64.tar.gz`, then run `fempcb/fempcb` |
 | `fempcb-kicad-plugin.zip` | KiCad: Plugin and Content Manager → Install from File (needs the program above) |
-| `fempcb-0.11.6-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.6-py3-none-any.whl matplotlib` |
+| `fempcb-0.11.7-py3-none-any.whl` | Python 3.10+: `pip install fempcb-0.11.7-py3-none-any.whl matplotlib` |
 | `fempcb-demo-report.html` | what a report looks like |
 
 The programs are not code-signed, so Windows and macOS ask before the first
 start.
+
+**New in 0.11.7**
+
+- The Windows and Linux programs are folders too (`fempcb-windows-x86_64.zip`, `fempcb-linux-x86_64.tar.gz`), like the macOS one since 0.11.6: they start in 0.4 s on the build machines instead of 3 s and 1.5 s. The single files `fempcb-windows-x86_64.exe` and `fempcb-linux-x86_64` are no longer published; a CI job that fetched the Linux file needs the new lines of `docs/ci.md`
 
 **New in 0.11.6**
 

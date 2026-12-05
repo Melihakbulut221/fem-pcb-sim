@@ -32,18 +32,18 @@ your computer.
 
 | System | File | First start |
 |---|---|---|
-| Windows | `fempcb-windows-x86_64.exe` | double-click; SmartScreen may ask once because the file is not signed |
+| Windows | `fempcb-windows-x86_64.zip` | extract it, then double-click `fempcb\fempcb.exe`; SmartScreen may ask once because the file is not signed |
 | macOS (Apple silicon) | `fempcb-macos-arm64.tar.gz` | `tar -xzf fempcb-macos-arm64.tar.gz && xattr -dr com.apple.quarantine fempcb`, then run `fempcb/fempcb` (keep the folder together) |
-| Linux | `fempcb-linux-x86_64` | `chmod +x fempcb-linux-x86_64` |
+| Linux | `fempcb-linux-x86_64.tar.gz` | `tar -xzf fempcb-linux-x86_64.tar.gz`, then run `fempcb/fempcb` |
 
 Started without arguments it opens the browser interface. From a terminal it
-is the same `fempcb` command described below. On macOS the program is a
-folder rather than a single file: a one-file program unpacks itself at every
-start and macOS then checks every library again, which took about 20 seconds
-on the Mac it was tried on. As a folder, the first start after unpacking
-still takes that long once (18 s measured); every start after it took 0.2 s.
-The Windows and Linux programs are single files (about 3 s and 1.5 s to
-start on the build machines).
+is the same `fempcb` command described below. The program is a folder
+rather than a single file, and the folder has to stay together: a one-file
+program unpacks itself at every start. On the build machines that cost 3 s
+on Windows and 1.5 s on Linux against 0.4 s for the folder; on a real Mac,
+which checks every freshly unpacked library again, it was about 20 seconds
+at every start. As a folder, the first start on that Mac still takes that
+long once (18 s measured) and every start after it 0.2 s.
 
 **With Python** (3.10 or newer):
 
